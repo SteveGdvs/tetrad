@@ -211,7 +211,32 @@ that belong to a pod are nested under it: containers follow `Pod=`, and volumes
 or networks used by exactly one pod are shown beneath it. An artifact used by
 several pods stays in its own kind section. A green dot means the unit is
 active, red means failed. An amber dot on the right means the image has an
-update. The account selector above the list filters it to one account.
+update; on a pod row it means at least one of its containers does. The account
+selector above the list filters it to one account.
+
+### Updating a pod
+
+Pods are updated as a group. On the pod's page, **Update pod** pulls every
+container image in the pod first, then restarts the pod once. If any image
+cannot be pulled — missing, pinned by digest, built locally, registry error —
+nothing is restarted, so the running containers stay on their current images.
+Containers with `StartWithPod=false` are restarted individually after the pod
+comes back.
+
+From the shell, the same operation:
+
+```sh
+quadlet-manager update media.pod
+```
+
+`quadlet-manager update --all` and the **Update all** button group outdated
+containers by pod, so each pod is pulled and restarted once instead of once per
+container.
+
+`podman auto-update` and `AutoUpdate=registry` still work per container; they
+have no pod-level switch, so scheduled automatic updates restart members
+individually. Use the pod action when the containers must switch versions
+together.
 
 The detail page has four tabs:
 

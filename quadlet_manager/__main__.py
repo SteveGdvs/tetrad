@@ -167,6 +167,17 @@ def cmd_update(args: argparse.Namespace) -> int:
         if not targets:
             print("Every image is up to date.")
             return 0
+        # One restart per pod instead of one per container.
+        grouped = []
+        seen = set()
+        for ctx_id, filename in targets:
+            service = manager.services[ctx_id]
+            ident = service.pod_for(filename) or filename
+            key = (ctx_id, ident)
+            if key not in seen:
+                seen.add(key)
+                grouped.append(key)
+        targets = grouped
     else:
         targets = []
         for ident in args.name:
@@ -180,11 +191,18 @@ def cmd_update(args: argparse.Namespace) -> int:
         result = manager.services[ctx_id].apply_update(filename)
         label = manager.qualify(ctx_id, filename)
         if result.get("ok"):
-            print(f"{label}: updated")
+            extra = ""
+            if result.get("members"):
+                count = len(result["members"])
+                extra = f" ({count} container{'s' if count != 1 else ''})"
+            print(f"{label}: updated{extra}")
         else:
             failed += 1
-            print(f"{label}: failed at {result.get('stage')}: "
-                  f"{result.get('output') or result.get('restart')}", file=sys.stderr)
+            detail = result.get("output") or result.get("restart") or ""
+            errors = result.get("errors") or []
+            if errors:
+                detail = "; ".join(f"{e.get('id')}: {e.get('error')}" for e in errors)
+            print(f"{label}: failed at {result.get('stage')}: {detail}", file=sys.stderr)
     return 1 if failed else 0
 
 

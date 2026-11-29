@@ -129,6 +129,15 @@ def main() -> int:
     check("alpine not pulled", updates.get("alpine.container") == "not-pulled", str(updates.get("alpine.container")))
     check("local image skipped", updates.get("uptime-kuma.container") == "local-image", str(updates.get("uptime-kuma.container")))
 
+    print("pod update")
+    status, pod = call("POST", "/api/unit/media.pod/update", {})
+    check("pod update returns ok", status == 200 and pod.get("ok") is True, json.dumps(pod)[:400])
+    check("pod members listed",
+          [m.get("id") for m in pod.get("members") or []] == ["jellyfin.container"],
+          str(pod.get("members")))
+    check("pod restarted once", "media-pod.service" in (pod.get("restart") or ""),
+          str(pod.get("restart")))
+
     print("keep-alive")
     import http.client
     conn = http.client.HTTPConnection(BASE.split("//", 1)[1], timeout=15)

@@ -504,7 +504,7 @@ function podSummary(kids) {
 function unitRow(u, opts = {}) {
   const st = u.status || {};
   const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
-  const hasUpdate = u.update?.state === "update-available";
+  const hasUpdate = opts.hasUpdate ?? (u.update?.state === "update-available");
   const selected = S.route.view === "units" && S.route.id === u.id;
   const classes = ["row", opts.child && "child", opts.podHead && "pod-head", selected && "active"].filter(Boolean).join(" ");
   const subtitle = opts.subtitle ?? u.subtitle ?? u.image ?? u.file;
@@ -574,7 +574,8 @@ function renderList() {
     for (const block of blocks) {
       const desc = block.pod.subtitle && block.pod.subtitle !== block.pod.name ? block.pod.subtitle : "";
       const subtitle = [desc, podSummary(block.total)].filter(Boolean).join(" · ");
-      html += unitRow(block.pod, { podHead: true, subtitle });
+      const hasUpdate = block.total.some((kid) => kid.update?.state === "update-available");
+      html += unitRow(block.pod, { podHead: true, subtitle, hasUpdate });
       for (const kid of block.kids) html += unitRow(kid, { child: true });
     }
 
@@ -660,6 +661,7 @@ function detailHeader() {
         <div class="detail-path">${esc(d.file)} → ${esc(d.unit)}${d.owner && d.owner !== "root" ? ` · owned by ${esc(d.owner)}` : ""}</div>
       </div>
       <div class="detail-actions">
+        ${d.kind === "pod" ? `<button class="btn primary" id="a-update-pod">Update pod</button>` : ""}
         ${update ? `<button class="btn primary" id="a-update">Update image</button>` : ""}
         <button class="btn" id="a-restart">Restart</button>
         <button class="btn" id="a-stop">Stop</button>
@@ -776,6 +778,7 @@ function bindDetail() {
   on("a-stop", () => unitAction("stop"));
   on("a-restart", () => unitAction("restart"));
   on("a-update", () => updateUnit(S.detail.id));
+  on("a-update-pod", () => updatePod(S.detail.id));
   on("a-delete", () => deleteUnit(S.detail));
   on("a-auto", toggleAuto);
   on("e-save", saveEditor);
@@ -903,6 +906,23 @@ async function updateUnit(id) {
   } catch (e) { toast(e.message, "err"); }
 }
 
+async function updatePod(id) {
+  if (!confirm("Pull every container image in this pod, then restart the pod once?")) return;
+  toast(`Updating ${id}…`);
+  try {
+    const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
+    if (r.ok) {
+      const n = (r.members || []).length;
+      toast(`Pod updated: ${n} image${n === 1 ? "" : "s"} pulled, pod restarted.`, "ok");
+    } else {
+      const errors = (r.errors || []).map((e) => `${e.id}: ${e.error}`).join("\n");
+      toast("Pod update failed", "err", errors || r.output || r.restart || "");
+    }
+    await refresh();
+    if (S.detail?.id === id) await loadDetail(id);
+  } catch (e) { toast(e.message, "err"); }
+}
+
 function deleteUnit(d) {
   if (!confirm(`Delete ${d.id}? A backup is kept, and the container is stopped.`)) return;
   api(`/api/unit/${encodeURIComponent(d.id)}?stop=1`, { method: "DELETE" })
@@ -995,12 +1015,30 @@ function renderUpdates() {
     } catch (e) { toast(e.message, "err"); }
   });
   $("#u-all")?.addEventListener("click", async () => {
-    if (!confirm(`Pull new images and restart ${upd.length} unit(s)?`)) return;
+    const podJobs = new Map();
+    const singles = [];
+    for (const u of upd) {
+      if (u.pod) {
+        if (!podJobs.has(u.pod)) podJobs.set(u.pod, []);
+        podJobs.get(u.pod).push(u);
+      } else {
+        singles.push(u);
+      }
+    }
+    const jobs = [
+      ...[...podJobs.keys()].map((id) => ({ id, pod: true })),
+      ...singles.map((u) => ({ id: u.id, pod: false })),
+    ];
+    const parts = [];
+    if (podJobs.size) parts.push(`${podJobs.size} pod${podJobs.size === 1 ? "" : "s"}`);
+    if (singles.length) parts.push(`${singles.length} standalone unit${singles.length === 1 ? "" : "s"}`);
+    if (!confirm(`Pull new images and restart ${parts.join(" and ")}?`)) return;
     const btn = $("#u-all"); btn.disabled = true;
-    for (let i = 0; i < upd.length; i++) {
-      btn.textContent = `Updating ${i + 1}/${upd.length}…`;
-      try { await api(`/api/unit/${encodeURIComponent(upd[i].id)}/update`, { method: "POST", body: {} }); }
-      catch (e) { toast(`${upd[i].id}: ${e.message}`, "err"); }
+    for (let i = 0; i < jobs.length; i++) {
+      const job = jobs[i];
+      btn.textContent = `Updating ${i + 1}/${jobs.length}${job.pod ? " (pod)" : ""}…`;
+      try { await api(`/api/unit/${encodeURIComponent(job.id)}/update`, { method: "POST", body: {} }); }
+      catch (e) { toast(`${job.id}: ${e.message}`, "err"); }
     }
     toast("Update run finished.", "ok");
     await refresh();

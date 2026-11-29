@@ -564,6 +564,12 @@ class Service:
         status = self.systemd.show([uf.unit]).get(uf.unit, {})
         return {"ok": res.ok, "output": res.message, "status": status}
 
+    def pod_for(self, name: str) -> str:
+        """Return the pod id an update belongs to, or an empty string."""
+        uf = self.find(name)
+        units = [u for u in self.units() if not u.shadowed_by]
+        return _pod_ownership(units).get(uf.id, "")
+
     def logs(self, name: str, lines: int = 200) -> dict:
         uf = self.find(name)
         lines = max(10, min(int(lines), 5000))
@@ -576,6 +582,8 @@ class Service:
     @serialized
     def apply_update(self, name: str) -> dict:
         uf = self.find(name)
+        if uf.kind == "pod":
+            return self.apply_pod_update(uf)
         if uf.kind != "container":
             raise ServiceError("only .container units have images to update")
         image = uf.value("Image", "Container")
@@ -599,6 +607,81 @@ class Service:
             "pull": pull.out[-4000:],
             "restart": restart.message,
             "update": entry,
+        }
+
+    @serialized
+    def apply_pod_update(self, pod: quadlets.UnitFile) -> dict:
+        """Pull every member image first, then restart the pod once.
+
+        Pulling before the restart means the containers never see a half-updated
+        pod: if any image cannot be pulled, nothing is restarted. The single pod
+        restart then cycles all containers that start with the pod.
+        """
+        units = [uf for uf in self.units() if not uf.shadowed_by]
+        owner = _pod_ownership(units)
+        members = [
+            uf for uf in units
+            if uf.kind == "container" and owner.get(uf.id) == pod.id
+        ]
+        if not members:
+            return {
+                "ok": False,
+                "stage": "members",
+                "pod": pod.id,
+                "output": f"no containers use {pod.filename}",
+            }
+
+        problems = []
+        images: list[tuple[quadlets.UnitFile, str]] = []
+        for uf in members:
+            image = uf.value("Image", "Container") or ""
+            if not image:
+                problems.append({"id": uf.id, "error": "unit has no Image="})
+            elif "@sha256:" in image:
+                problems.append({"id": uf.id, "error": "image is pinned by digest"})
+            elif image.startswith("localhost/") or image.startswith("localhost:"):
+                problems.append({"id": uf.id, "error": "image is built locally"})
+            else:
+                images.append((uf, image))
+        if problems:
+            return {"ok": False, "stage": "check", "pod": pod.id, "errors": problems}
+
+        pulled = []
+        for uf, image in images:
+            res = self.podman.pull(image)
+            if not res.ok:
+                return {
+                    "ok": False,
+                    "stage": "pull",
+                    "pod": pod.id,
+                    "errors": [{"id": uf.id, "error": res.message}],
+                    "pulled": pulled,
+                }
+            pulled.append({"id": uf.id, "image": image, "output": res.out[-4000:]})
+
+        restart = self.systemd.action(pod.unit, "restart")
+
+        # StartWithPod=false containers are not cycled by the pod restart.
+        side = []
+        for uf in members:
+            flag = (uf.value("StartWithPod", "Container") or "true").strip().lower()
+            if flag in ("false", "no", "0"):
+                res = self.systemd.action(uf.unit, "restart")
+                side.append({"id": uf.id, "ok": res.ok, "output": res.message})
+
+        with self.lock:
+            for uf, _image in images:
+                self.updates[uf.path.name] = self._check_one(uf)
+            self._save_cache()
+
+        return {
+            "ok": restart.ok and all(entry["ok"] for entry in side),
+            "stage": "restart",
+            "pod": pod.id,
+            "members": [{"id": uf.id, "image": image} for uf, image in images],
+            "pulled": pulled,
+            "restart": restart.message,
+            "side_restarts": side,
         }
 
     def auto_update_dry_run(self) -> dict:
