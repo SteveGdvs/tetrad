@@ -8,6 +8,7 @@ Assumes the fake podman/systemctl environment from tests/demo_server.py.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -38,7 +39,22 @@ def check(name: str, condition: bool, detail: str = "") -> None:
         print(f"  FAIL  {name}  {detail}")
 
 
+def reset_grafana_tag() -> None:
+    """Put the fixture tag back so the suite can run twice against one server.
+
+    The newer-tag section moves the file to a tag the fake podman has never
+    pulled, so a second run would report "not-pulled" instead of the update.
+    """
+    status, detail = call("GET", "/api/unit/grafana.container")
+    text = detail.get("text") or ""
+    if "grafana:11.2.0" in text:
+        return
+    fixed = re.sub(r"(?m)^Image=.*$", "Image=docker.io/grafana/grafana:11.2.0", text)
+    call("PUT", "/api/unit/grafana.container", {"content": fixed, "restart": False})
+
+
 def main() -> int:
+    reset_grafana_tag()
     print("state")
     status, state = call("GET", "/api/state")
     check("GET /api/state returns 200", status == 200, str(status))

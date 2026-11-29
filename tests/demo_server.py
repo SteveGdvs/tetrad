@@ -11,6 +11,7 @@ prefixes contain no spaces.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -18,6 +19,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+# The fakes are copied into a temp tree, so tell them where the package lives.
+os.environ.setdefault("QUADLET_MANAGER_ROOT", str(HERE.parent))
 
 from quadlet_manager.__main__ import main  # noqa: E402
 

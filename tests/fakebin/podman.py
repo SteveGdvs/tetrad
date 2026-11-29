@@ -6,8 +6,12 @@ Point the app at it with: --podman "python tests/fakebin/podman.py"
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sys
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Digests below are the real ones for these tags as published at the time of
@@ -129,6 +133,73 @@ CONTAINERS = [
 ]
 
 
+def _state_path() -> Path:
+    """Where pulls are remembered, keyed by this fake's directory.
+
+    A demo run copies the fakes into a temp tree, so the file stays out of the
+    repo and each run starts clean. The name is a stable hash rather than
+    ``hash()``, which is salted per process.
+    """
+    key = hashlib.sha1(str(Path(__file__).resolve().parent).encode()).hexdigest()[:12]
+    return Path(tempfile.gettempdir()) / f"qm-fake-pulled-{key}.json"
+
+
+def _pulled() -> dict:
+    try:
+        return json.loads(_state_path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _image_name(ref: str) -> str:
+    """docker.io/grafana/grafana:11.2.10 -> docker.io/grafana/grafana"""
+    head, sep, tail = ref.rpartition(":")
+    if sep and "/" not in tail:
+        return head
+    return ref
+
+
+def _remote_digest(ref: str) -> str:
+    """Ask the registry for the amd64 digest of ``ref``, or "" when offline.
+
+    Recording a real digest is what makes the demo honest: the checker compares
+    the digest it finds locally with the registry's, so a made-up value would
+    keep reporting an update after one was applied.
+    """
+    try:
+        # The demo copies this file into a temp tree, so the repo root cannot be
+        # derived from __file__ there; demo_server exports it instead.
+        root = Path(os.environ.get("QUADLET_MANAGER_ROOT") or Path(__file__).resolve().parents[2])
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
+        from quadlet_manager.registry import RegistryClient, parse_image_ref
+
+        manifest = RegistryClient().manifest(parse_image_ref(ref))
+        return manifest.platform_digest("amd64", "linux") or manifest.digest
+    except Exception:
+        return ""
+
+
+def _record_pull(ref: str) -> None:
+    digest = _remote_digest(ref)
+    if not digest:
+        return
+    pulled = _pulled()
+    pulled[ref] = {
+        "Id": "sha256:" + hashlib.sha256(ref.encode()).hexdigest(),
+        "Digest": digest,
+        "RepoDigests": [f"{_image_name(ref)}@{digest}"],
+        "RepoTags": [ref],
+        "Architecture": "amd64", "Os": "linux", "Variant": "",
+        "Created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "Size": 0,
+    }
+    try:
+        _state_path().write_text(json.dumps(pulled))
+    except OSError:
+        pass
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     if not args:
@@ -141,14 +212,16 @@ def main(argv: list[str]) -> int:
         return 0
     if args[0] == "image" and args[1:2] == ["inspect"]:
         ref = args[-1]
-        data = IMAGES.get(ref)
+        data = IMAGES.get(ref) or _pulled().get(ref)
         if data is None:
             print(f"Error: {ref}: image not known", file=sys.stderr)
             return 125
         print(json.dumps(data))
         return 0
     if args[0] == "pull":
-        print(f"Trying to pull {args[-1]}...")
+        ref = args[-1]
+        _record_pull(ref)
+        print(f"Trying to pull {ref}...")
         print("Writing manifest to image destination")
         return 0
     if args[0] == "auto-update":
