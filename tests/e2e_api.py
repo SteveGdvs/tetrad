@@ -129,6 +129,24 @@ def main() -> int:
     check("alpine not pulled", updates.get("alpine.container") == "not-pulled", str(updates.get("alpine.container")))
     check("local image skipped", updates.get("uptime-kuma.container") == "local-image", str(updates.get("uptime-kuma.container")))
 
+    print("newer tag")
+    grafana = next((u for u in state["units"] if u["id"] == "grafana.container"), None)
+    entry = (grafana or {}).get("update") or {}
+    newer = entry.get("newer_tag") or ""
+    check("a newer tag in the same series is reported", bool(newer), json.dumps(entry)[:300])
+    check("grafana is flagged for its newer tag", updates.get("grafana.container") == "update-available",
+          str(updates.get("grafana.container")))
+    if newer:
+        status, moved = call("POST", "/api/unit/grafana.container/update", {"tag": newer})
+        check("tag update returns ok", status == 200 and moved.get("ok") is True, json.dumps(moved)[:400])
+        changed = moved.get("unit_file") or {}
+        check("unit file moved to the new tag", (changed.get("to") or "").endswith(":" + newer),
+              str(changed.get("to")))
+        check("backup was taken before the rewrite", bool(changed.get("backup")), str(changed.get("backup")))
+        status, detail = call("GET", "/api/unit/grafana.container")
+        check("new tag is on disk", (":" + newer) in (detail.get("text") or ""),
+              (detail.get("text") or "")[:200])
+
     print("pod update")
     status, pod = call("POST", "/api/unit/media.pod/update", {})
     check("pod update returns ok", status == 200 and pod.get("ok") is True, json.dumps(pod)[:400])

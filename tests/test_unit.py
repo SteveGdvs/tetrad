@@ -21,10 +21,13 @@ from quadlet_manager.registry import (
     ImageRef,
     RemoteManifest,
     load_auth_file,
+    newer_tag,
     parse_challenge,
     parse_image_ref,
+    version_key,
+    with_tag,
 )
-from quadlet_manager.service import _ports_text, now_iso
+from quadlet_manager.service import _ports_text, _replace_image_line, now_iso
 from quadlet_manager.system import ImageInfo, digest_of
 
 
@@ -536,6 +539,74 @@ class HelperTests(unittest.TestCase):
             path.write_text(json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": encoded}}}))
             auth = load_auth_file(path)
             self.assertEqual(auth["docker.io"], ("user", "secret"))
+
+
+class VersionTagTests(unittest.TestCase):
+    def test_version_key(self):
+        self.assertEqual(version_key("2026.8.4"), ((2026, 8, 4), ""))
+        self.assertEqual(version_key("v1.2.3"), ((1, 2, 3), ""))
+        self.assertEqual(version_key("2026.8.4-rc1"), ((2026, 8, 4), "-rc1"))
+        self.assertIsNone(version_key("latest"))
+        self.assertIsNone(version_key("edge"))
+
+    def test_patch_bump_in_the_same_series(self):
+        tags = ["2026.8.1", "2026.8.4", "2026.8.7", "2026.9.0", "2026.11.2"]
+        best, latest = newer_tag("2026.8.4", tags)
+        self.assertEqual(best, "2026.8.7")
+        self.assertEqual(latest, "2026.11.2")
+
+    def test_already_newest(self):
+        best, latest = newer_tag("2026.8.7", ["2026.8.4", "2026.8.7"])
+        self.assertEqual(best, "")
+        self.assertEqual(latest, "")
+
+    def test_prerelease_is_not_offered(self):
+        best, latest = newer_tag("1.2.3", ["1.2.3", "1.2.4-rc1", "1.3.0"])
+        self.assertEqual(best, "")
+        self.assertEqual(latest, "1.3.0")
+
+    def test_suffix_must_match(self):
+        best, _latest = newer_tag("1.2.3-alpine", ["1.2.3-alpine", "1.2.4", "1.2.4-alpine"])
+        self.assertEqual(best, "1.2.4-alpine")
+
+    def test_non_version_tag_is_ignored(self):
+        self.assertEqual(newer_tag("latest", ["1.0.0", "2.0.0"]), ("", ""))
+
+    def test_rolling_major_tag_is_left_to_the_digest(self):
+        self.assertEqual(newer_tag("17", ["17", "17.2", "18"]), ("", ""))
+
+    def test_major_minor_tag_follows_its_patch(self):
+        best, _latest = newer_tag("1.27", ["1.27", "1.27.4", "1.28.0", "1.31"])
+        self.assertEqual(best, "1.27.4")
+
+    def test_with_tag_keeps_the_spelling(self):
+        self.assertEqual(with_tag("ghcr.io/goauthentik/server:2026.8.4", "2026.8.7"),
+                         "ghcr.io/goauthentik/server:2026.8.7")
+        self.assertEqual(with_tag("ghcr.io/goauthentik/server", "2026.8.7"),
+                         "ghcr.io/goauthentik/server:2026.8.7")
+        digest = "sha256:" + "a" * 64
+        self.assertEqual(with_tag(f"ghcr.io/x/y:1.0@{digest}", "1.1"), "ghcr.io/x/y:1.1")
+
+
+class ReplaceImageLineTests(unittest.TestCase):
+    def test_replaces_only_the_container_image(self):
+        text = (
+            "[Unit]\nDescription=App\n\n"
+            "[Container]\nImage=ghcr.io/x/y:1.0\nPublishPort=8080:80\n\n"
+            "[Service]\nRestart=always\n"
+        )
+        out = _replace_image_line(text, "ghcr.io/x/y:1.1")
+        self.assertIn("Image=ghcr.io/x/y:1.1", out)
+        self.assertIn("PublishPort=8080:80", out)
+        self.assertIn("Description=App", out)
+        self.assertNotIn(":1.0", out)
+
+    def test_missing_image_returns_none(self):
+        self.assertIsNone(_replace_image_line("[Container]\nPublishPort=80\n", "x:1"))
+
+    def test_continuation_is_left_alone(self):
+        text = "[Container]\nImage=x:1 \\\n  more\n"
+        self.assertIsNone(_replace_image_line(text, "x:2"))
 
 
 if __name__ == "__main__":

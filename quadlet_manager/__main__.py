@@ -188,13 +188,17 @@ def cmd_update(args: argparse.Namespace) -> int:
         return 2
     failed = 0
     for ctx_id, filename in targets:
-        result = manager.services[ctx_id].apply_update(filename)
+        result = manager.services[ctx_id].apply_update(filename, tag=args.tag)
         label = manager.qualify(ctx_id, filename)
         if result.get("ok"):
             extra = ""
             if result.get("members"):
                 count = len(result["members"])
                 extra = f" ({count} container{'s' if count != 1 else ''})"
+            if result.get("unit_file"):
+                extra += f", now {result['unit_file']['to']}"
+            if result.get("files"):
+                extra += f", {len(result['files'])} unit files rewritten"
             print(f"{label}: updated{extra}")
         else:
             failed += 1
@@ -294,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     add_common(update)
     update.add_argument("name", nargs="*")
     update.add_argument("--all", action="store_true")
+    update.add_argument("--tag", metavar="TAG",
+                        help="move the unit to this tag (default: the newest tag found by check)")
     update.set_defaults(func=cmd_update)
 
     logs = sub.add_parser("logs", help="show journal output for a unit")

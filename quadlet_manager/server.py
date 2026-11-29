@@ -268,7 +268,8 @@ class Handler(BaseHTTPRequestHandler):
                 if sub == "action":
                     self._json(self.app.manager.unit_action(name, str(data.get("action") or "")))
                 elif sub == "update":
-                    self._json(self.app.manager.apply_update(name))
+                    tag = str(data.get("tag") or "").strip() or None
+                    self._json(self.app.manager.apply_update(name, tag=tag))
                 elif sub == "restore":
                     self._json(self.app.manager.restore_backup(name, str(data.get("stamp") or "")))
                 elif sub == "auto-update":

@@ -18,6 +18,11 @@ works on a stock Debian install with podman and python3.
 - Compares the local image digest with the registry digest for the tag, so an
   update is detected even when the tag has not changed. Multi-arch images are
   resolved to the manifest for the local platform before comparing.
+- Reads the registry's tag list as well, so a new version published under a new
+  tag is found even when the old tag was left untouched (`2026.8.4` stays
+  `2026.8.4` while `2026.8.7` appears beside it).
+- Rewrites `Image=` in the unit file when the update moves to a new tag, after
+  backing the file up.
 - Flags images that are pinned by digest, built locally (`localhost/...`), or
   not pulled yet, instead of pretending they are up to date.
 - Edits unit files with validation, a backup of the previous version, and an
@@ -225,10 +230,17 @@ nothing is restarted, so the running containers stay on their current images.
 Containers with `StartWithPod=false` are restarted individually after the pod
 comes back.
 
+When the registry publishes a newer tag for an image, **Update pod** moves the
+pod to it: the new image is pulled, `Image=` in every affected container file is
+rewritten, and the files are backed up before they are touched. The files are
+only changed after every pull has succeeded, so a failed pull leaves the pod
+exactly as it was.
+
 From the shell, the same operation:
 
 ```sh
 quadlet-manager update media.pod
+quadlet-manager update media.pod --tag 2026.8.7   # force a specific tag
 ```
 
 `quadlet-manager update --all` and the **Update all** button group outdated
@@ -242,10 +254,10 @@ together.
 
 ### Editing a group's unit files
 
-**Update pod** only pulls images and restarts; it does not change the unit
-files. To change the files themselves — a new `Image=` tag, environment
-variables, ports, anything — open a group and use the **Edit all** tab. It
-appears on a pod and on a standalone container that owns storage.
+**Update pod** now pulls images, moves the unit files to a newer tag when the
+registry has one, and restarts the pod. To change anything other than the image
+tag — environment variables, ports, volumes — open a group and use the **Edit
+all** tab. It appears on a pod and on a standalone container that owns storage.
 
 It loads the group head and every file in the group into one editor, with a
 file list on the left. **Save all & restart**:
@@ -277,11 +289,13 @@ The detail page has four tabs, plus **Edit all** on a group head:
 - **Logs** — the last 300 journal lines, with a refresh button.
 
 The **Updates** tab shows the image comparison for every container unit, with a
-short digest for the installed and registry versions. **Update** runs
-`podman pull` and then `systemctl restart`. **Update all** does the same for
-every unit that has an update, one at a time. The tab also shows whether
-`podman-auto-update.timer` is active and can run `podman auto-update --dry-run`
-to see what podman itself would do.
+short digest for the installed and registry versions. When a newer tag exists in
+the same series, the row shows the move (`:2026.8.4 → :2026.8.7`) and the button
+reads **Update to 2026.8.7**; applying it pulls the image and rewrites `Image=`
+in the unit file. **Update** runs `podman pull` and then `systemctl restart`.
+**Update all** does the same for every unit that has an update, one at a time.
+The tab also shows whether `podman-auto-update.timer` is active and can run
+`podman auto-update --dry-run` to see what podman itself would do.
 
 ## Managing every account
 
@@ -343,11 +357,24 @@ For each `Image=` reference the manager:
    the manifest for the local OS/architecture inside the multi-arch index and
    compares that digest too. This avoids false "update available" reports when
    podman stored the platform manifest digest rather than the index digest.
+4. Asks the registry for the tags it publishes (`GET /v2/<repo>/tags/list`, following
+   the pagination links) and compares the numbers when the current tag looks
+   like a version. A tag with three or more parts (`2026.8.4`) is treated as a
+   pinned patch, so `2026.8.7` is offered as a same-series update while
+   prereleases (`2026.8.7-rc1`) and variants (`-alpine`) are ignored. A tag with
+   two parts (`1.27`) is a rolling minor, so its next patch (`1.27.5`) is
+   offered. A single number (`17`) is a rolling major and is left to the digest
+   comparison, which already follows it.
+5. Reports both the same-series tag and, where it differs, the newest plain
+   version tag in the repository, so you can see that a newer series exists
+   without being pushed onto it.
 
 Credentials are read from the usual podman auth files (`$REGISTRY_AUTH_FILE`,
 `$XDG_RUNTIME_DIR/containers/auth.json`, `~/.config/containers/auth.json`,
 `/run/containers/<uid>/auth.json`, `/etc/containers/auth.json`), so private
-registries work if `podman login` already works on that host.
+registries work if `podman login` already works on that host. A registry that
+refuses the tag list (for example a mirror that only serves manifests) is not an
+error: the digest comparison still gives the result.
 
 Results are cached in `/var/lib/quadlet-manager/updates-cache.json` for 30
 minutes (`--check-ttl`). A check runs in the background on first start and
@@ -360,6 +387,7 @@ quadlet-manager list                     # table of units and their state
 quadlet-manager check                    # update check, no server
 quadlet-manager check --fail-on-updates  # exit 1 if something is outdated
 quadlet-manager update nginx.container   # pull + restart one unit
+quadlet-manager update nginx.container --tag 1.27.5   # move to a specific tag
 quadlet-manager update alice:nginx.container   # the same name in alice's account
 quadlet-manager update --all             # check first, then update what is outdated
 quadlet-manager logs nginx.container -n 100

@@ -696,7 +696,7 @@ function detailHeader() {
       </div>
       <div class="detail-actions">
         ${d.kind === "pod" ? `<button class="btn primary" id="a-update-pod">Update pod</button>` : ""}
-        ${update ? `<button class="btn primary" id="a-update">Update image</button>` : ""}
+        ${update ? `<button class="btn primary" id="a-update" data-tag="${esc(d.update?.newer_tag || "")}">${d.update?.newer_tag ? `Update to ${esc(d.update.newer_tag)}` : "Update image"}</button>` : ""}
         <button class="btn" id="a-restart">Restart</button>
         <button class="btn" id="a-stop">Stop</button>
         <button class="btn" id="a-start">Start</button>
@@ -986,7 +986,10 @@ function bindDetail() {
   on("a-start", () => unitAction("start"));
   on("a-stop", () => unitAction("stop"));
   on("a-restart", () => unitAction("restart"));
-  on("a-update", () => updateUnit(S.detail.id));
+  on("a-update", () => {
+    const btn = $("#a-update");
+    updateUnit(S.detail.id, btn?.dataset.tag || "");
+  });
   on("a-update-pod", () => updatePod(S.detail.id));
   on("a-delete", () => deleteUnit(S.detail));
   on("a-auto", toggleAuto);
@@ -1104,11 +1107,15 @@ async function unitAction(verb) {
   } catch (e) { toast(e.message, "err"); }
 }
 
-async function updateUnit(id) {
-  toast(`Pulling image for ${id}…`);
+async function updateUnit(id, tag) {
+  toast(tag ? `Pulling ${tag} for ${id}…` : `Pulling image for ${id}…`);
   try {
-    const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
-    if (r.ok) toast("Image updated and unit restarted.", "ok");
+    const body = tag ? { tag } : {};
+    const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body });
+    if (r.ok) {
+      const moved = r.unit_file ? ` Unit file now uses ${r.unit_file.to}.` : "";
+      toast(`Image updated and unit restarted.${moved}`, "ok");
+    }
     else toast("Update failed", "err", r.output || r.restart || "");
     await refresh();
     if (S.detail?.id === id) await loadDetail(id);
@@ -1122,7 +1129,9 @@ async function updatePod(id) {
     const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
     if (r.ok) {
       const n = (r.members || []).length;
-      toast(`Pod updated: ${n} image${n === 1 ? "" : "s"} pulled, pod restarted.`, "ok");
+      const moved = (r.files || []).length;
+      toast(`Pod updated: ${n} image${n === 1 ? "" : "s"} pulled, pod restarted.`
+        + (moved ? ` ${moved} unit file${moved === 1 ? "" : "s"} moved to the new tag.` : ""), "ok");
     } else {
       const errors = (r.errors || []).map((e) => `${e.id}: ${e.error}`).join("\n");
       toast("Pod update failed", "err", errors || r.output || r.restart || "");
@@ -1178,15 +1187,19 @@ function renderUpdates() {
     const label = { "update-available": "update available", "up-to-date": "up to date", "not-pulled": "not pulled", "local-image": "local image", "pinned": "pinned", "no-image": "no image", "error": "error", "unknown": "unknown" }[st] || st;
     const img = u.image || "";
     const [name, tag] = img.includes(":") && !img.includes("@") ? [img.slice(0, img.lastIndexOf(":")), img.slice(img.lastIndexOf(":") + 1)] : [img, ""];
+    const newer = up.newer_tag || "";
+    const latest = up.latest_tag || "";
+    const next = newer && newer !== tag ? `<span class="digest"> → :${esc(newer)}</span>` : "";
+    const newest = latest && latest !== newer ? `<div style="color:var(--dim);font-size:11px">newest: ${esc(latest)}</div>` : "";
     return `<tr>
       <td><span class="badge ctx">${esc(u.context_label || "system")}</span></td>
       <td><div style="font-weight:600">${esc(u.name)}</div><div class="mono" style="color:var(--dim)">${esc(String(u.id).split(":").pop())}</div></td>
-      <td class="mono"><span class="tag">${esc(name)}</span>${tag ? `<span class="digest">:${esc(tag)}</span>` : ""}
+      <td class="mono"><span class="tag">${esc(name)}</span>${tag ? `<span class="digest">:${esc(tag)}</span>` : ""}${next}${newest}
         ${up.error ? `<div style="color:var(--dim);font-size:11px">${esc(up.error)}</div>` : ""}</td>
       <td class="mono digest">${esc(shortDigest(up.local_digest || (up.local || [])[0]) || "—")}</td>
       <td class="mono digest">${esc(shortDigest(up.remote) || "—")}</td>
       <td><span class="upd-state ${cls}">${esc(label)}</span></td>
-      <td style="text-align:right">${st === "update-available" ? `<button class="btn small primary" data-upd="${esc(u.id)}">Update</button>` : ""}</td>
+      <td style="text-align:right">${st === "update-available" ? `<button class="btn small primary" data-upd="${esc(u.id)}" data-tag="${esc(newer)}">${newer ? `Update to ${esc(newer)}` : "Update"}</button>` : ""}</td>
     </tr>`;
   };
 
@@ -1199,7 +1212,7 @@ function renderUpdates() {
       <button class="btn" id="u-check">${d.check?.running ? `Checking ${d.check.done}/${d.check.total}` : "Check now"}</button>
     </div>
     <div class="detail-body" style="padding-top:10px">
-      ${upd.length ? "" : `<div class="notice info">No updates found. Images are compared against the registry by digest, not by tag.</div>`}
+      ${upd.length ? "" : `<div class="notice info">No updates found. Images are compared against the registry by digest and by version tag.</div>`}
       <table class="upd">
         <thead><tr><th>Account</th><th>Unit</th><th>Image</th><th>Installed</th><th>Registry</th><th>Status</th><th></th></tr></thead>
         <tbody>${upd.map(row).join("")}${upd.length && rest.length ? `<tr><td colspan="7" style="padding:8px 12px;color:var(--dim);font-size:11px">UP TO DATE</td></tr>` : ""}${rest.map(row).join("")}</tbody>
@@ -1213,7 +1226,7 @@ function renderUpdates() {
     </div>
     <div id="dryrun"></div>`;
 
-  document.querySelectorAll("[data-upd]").forEach((btn) => btn.addEventListener("click", () => updateUnit(btn.dataset.upd)));
+  document.querySelectorAll("[data-upd]").forEach((btn) => btn.addEventListener("click", () => updateUnit(btn.dataset.upd, btn.dataset.tag || "")));
   $("#detail").dataset.rendered = "updates";
   $("#u-check")?.addEventListener("click", checkNow);
   $("#u-dry")?.addEventListener("click", async () => {

@@ -13,7 +13,16 @@ from pathlib import Path
 
 from . import quadlets
 from .config import Config, UNIT_SUFFIX
-from .registry import RegistryClient, RegistryError, auth_file_candidates, load_auth_file, parse_image_ref
+from .registry import (
+    RegistryClient,
+    RegistryError,
+    auth_file_candidates,
+    load_auth_file,
+    newer_tag,
+    parse_image_ref,
+    version_key,
+    with_tag,
+)
 from .system import Podman, Runner, Systemd, image_info
 
 log = logging.getLogger("quadlet-manager")
@@ -173,7 +182,16 @@ class Service:
         done = 0
 
         def work(uf: quadlets.UnitFile) -> tuple[str, dict]:
-            return uf.path.name, self._check_one(uf)
+            try:
+                return uf.path.name, self._check_one(uf)
+            except Exception as exc:  # one bad unit must not blank the table
+                log.exception("update check failed for %s", uf.path.name)
+                return uf.path.name, {
+                    "state": "error",
+                    "image": uf.value("Image", "Container") or "",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "checked_at": now_iso(),
+                }
 
         try:
             with ThreadPoolExecutor(max_workers=6) as pool:
@@ -203,6 +221,9 @@ class Service:
             "local": [],
             "remote": "",
             "platform": "",
+            "tag": "",
+            "newer_tag": "",
+            "latest_tag": "",
             "checked_at": now_iso(),
             "error": "",
         }
@@ -251,24 +272,58 @@ class Service:
             base["state"] = "error"
             base["error"] = str(exc)
             return base
+        except Exception as exc:  # a broken socket must not stop the whole check
+            base["state"] = "error"
+            base["error"] = f"{type(exc).__name__}: {exc}"
+            return base
 
         base["remote"] = manifest.digest
         if manifest.digest in local.digests:
-            base["state"] = "up-to-date"
-            return base
-
-        platform_digest = manifest.platform_digest(
-            local.arch or "amd64", local.os or "linux", local.variant
-        )
-        if platform_digest:
-            base["platform"] = platform_digest
-            base["state"] = "up-to-date" if platform_digest in local.digests else "update-available"
-        elif manifest.is_index:
-            base["state"] = "unknown"
-            base["error"] = f"no {local.os}/{local.arch} image in remote index"
+            state = "up-to-date"
         else:
-            base["state"] = "update-available"
+            platform_digest = manifest.platform_digest(
+                local.arch or "amd64", local.os or "linux", local.variant
+            )
+            if platform_digest:
+                base["platform"] = platform_digest
+                state = "up-to-date" if platform_digest in local.digests else "update-available"
+            elif manifest.is_index:
+                state = "unknown"
+                base["error"] = f"no {local.os}/{local.arch} image in remote index"
+            else:
+                state = "update-available"
+
+        # A registry can publish a new tag instead of moving the one in the unit
+        # file, so a matching digest for the current tag does not mean the unit
+        # is current: 2026.8.4 stays 2026.8.4 while 2026.8.7 appears beside it.
+        # Ask for the tag list and compare versions when the tag looks like one.
+        base["tag"] = ref.tag or ""
+        newer, latest = self._tag_update(ref)
+        base["newer_tag"] = newer
+        base["latest_tag"] = latest
+        if newer and newer != ref.tag:
+            state = "update-available"
+        base["state"] = state
         return base
+
+    def _tag_update(self, ref) -> tuple[str, str]:
+        """Return (newer, latest) tags for a version-like reference.
+
+        An empty pair means "nothing to say": the tag is not a version, the
+        registry could not be asked, or no newer tag exists. A failure here is
+        recorded but never turns a good digest comparison into an error.
+        """
+        if not version_key(ref.tag or ""):
+            return "", ""
+        try:
+            tags = self.registry.tags(ref)
+        except RegistryError as exc:
+            log.info("tag list for %s unavailable: %s", ref, exc)
+            return "", ""
+        except Exception as exc:  # a broken socket must not blank the digest result
+            log.info("tag list for %s failed: %s", ref, exc)
+            return "", ""
+        return newer_tag(ref.tag, tags)
 
     # -- payloads -----------------------------------------------------------
 
@@ -744,22 +799,46 @@ class Service:
         return {"ok": res.ok, "output": res.out or res.err, "unit": uf.unit}
 
     @serialized
-    def apply_update(self, name: str) -> dict:
+    def apply_update(self, name: str, tag: str | None = None) -> dict:
         uf = self.find(name)
         if uf.kind == "pod":
-            return self.apply_pod_update(uf)
+            return self.apply_pod_update(uf, tag=tag)
         if uf.kind != "container":
             raise ServiceError("only .container units have images to update")
-        image = uf.value("Image", "Container")
+        return self._update_container(uf, tag)
+
+    def _update_container(self, uf: quadlets.UnitFile, tag: str | None = None) -> dict:
+        """Pull the unit's image, and move the unit file to a newer tag.
+
+        The order matters: the new image is pulled first, and only when that
+        works is the unit file rewritten. A failed pull leaves the file alone,
+        so a restart never points at an image that is not on the host.
+        """
+        image = uf.value("Image", "Container") or ""
         if not image:
             raise ServiceError("unit has no Image=")
         if "@sha256:" in image:
             raise ServiceError("image is pinned by digest; edit the unit instead")
-        if image.startswith("localhost/") or image.startswith("localhost:"):
+        ref = parse_image_ref(image)
+        if ref.registry == "localhost" or ref.registry.startswith("localhost:"):
             raise ServiceError("image is built locally; pull it outside the manager")
-        pull = self.podman.pull(image)
+
+        target = (tag or "").strip() or self._newer_tag(uf, ref)
+        pulled = with_tag(image, target) if target else image
+        if target and target != ref.tag and not self.config.writable(uf.path):
+            raise ServiceError(
+                f"{uf.path.name} is not writable, so the tag cannot be changed", 403
+            )
+
+        pull = self.podman.pull(pulled)
         if not pull.ok:
-            return {"ok": False, "stage": "pull", "output": pull.message}
+            return {"ok": False, "stage": "pull", "image": pulled, "output": pull.message}
+
+        file_change = None
+        if pulled != image:
+            file_change = self._rewrite_image_tag(uf, target)
+            uf = self.find(uf.path.name)
+
         restart = self.systemd.action(uf.unit, "restart")
         entry = self._check_one(uf)
         with self.lock:
@@ -768,18 +847,50 @@ class Service:
         return {
             "ok": restart.ok,
             "stage": "restart",
+            "image": pulled,
+            "unit_file": file_change,
             "pull": pull.out[-4000:],
             "restart": restart.message,
             "update": entry,
         }
 
+    def _newer_tag(self, uf: quadlets.UnitFile, ref) -> str:
+        """Return the tag to move to, or "" when the unit is already current."""
+        entry = self.updates.get(uf.path.name) or {}
+        newer = entry.get("newer_tag") or ""
+        if newer:
+            return newer
+        newer, _latest = self._tag_update(ref)
+        return newer
+
+    def _rewrite_image_tag(self, uf: quadlets.UnitFile, tag: str) -> dict:
+        """Rewrite Image= in the unit file to the new tag, after a backup."""
+        image = uf.value("Image", "Container") or ""
+        new_image = with_tag(image, tag)
+        text = _replace_image_line(uf.text, new_image)
+        if text is None:
+            raise ServiceError(
+                "Image= is set in a drop-in file; change the tag there", 409
+            )
+        backup = quadlets.backup(self.config, uf.path)
+        _atomic_write(uf.path, text, self.config.uid, self.config.gid)
+        self.systemd.daemon_reload()
+        return {
+            "file": uf.path.name,
+            "from": image,
+            "to": new_image,
+            "backup": str(backup) if backup else "",
+        }
+
     @serialized
-    def apply_pod_update(self, pod: quadlets.UnitFile) -> dict:
+    def apply_pod_update(self, pod: quadlets.UnitFile, tag: str | None = None) -> dict:
         """Pull every member image first, then restart the pod once.
 
         Pulling before the restart means the containers never see a half-updated
-        pod: if any image cannot be pulled, nothing is restarted. The single pod
-        restart then cycles all containers that start with the pod.
+        pod: if any image cannot be pulled, nothing is restarted. Unit files are
+        only rewritten after every pull has succeeded, so a failed pull leaves
+        the pod exactly as it was. The single pod restart then cycles all
+        containers that start with the pod.
         """
         units = [uf for uf in self.units() if not uf.shadowed_by]
         owner = _pod_ownership(units)
@@ -796,23 +907,35 @@ class Service:
             }
 
         problems = []
-        images: list[tuple[quadlets.UnitFile, str]] = []
+        plans: list[tuple[quadlets.UnitFile, str, str, str]] = []
         for uf in members:
             image = uf.value("Image", "Container") or ""
             if not image:
                 problems.append({"id": uf.id, "error": "unit has no Image="})
-            elif "@sha256:" in image:
+                continue
+            if "@sha256:" in image:
                 problems.append({"id": uf.id, "error": "image is pinned by digest"})
-            elif image.startswith("localhost/") or image.startswith("localhost:"):
+                continue
+            try:
+                ref = parse_image_ref(image)
+            except ValueError as exc:
+                problems.append({"id": uf.id, "error": str(exc)})
+                continue
+            if ref.registry == "localhost" or ref.registry.startswith("localhost:"):
                 problems.append({"id": uf.id, "error": "image is built locally"})
-            else:
-                images.append((uf, image))
+                continue
+            target = (tag or "").strip() or self._newer_tag(uf, ref)
+            pulled_ref = with_tag(image, target) if target else image
+            if target and target != ref.tag and not self.config.writable(uf.path):
+                problems.append({"id": uf.id, "error": f"{uf.path.name} is not writable"})
+                continue
+            plans.append((uf, image, target, pulled_ref))
         if problems:
             return {"ok": False, "stage": "check", "pod": pod.id, "errors": problems}
 
         pulled = []
-        for uf, image in images:
-            res = self.podman.pull(image)
+        for uf, _image, _target, pulled_ref in plans:
+            res = self.podman.pull(pulled_ref)
             if not res.ok:
                 return {
                     "ok": False,
@@ -821,7 +944,23 @@ class Service:
                     "errors": [{"id": uf.id, "error": res.message}],
                     "pulled": pulled,
                 }
-            pulled.append({"id": uf.id, "image": image, "output": res.out[-4000:]})
+            pulled.append({"id": uf.id, "image": pulled_ref, "output": res.out[-4000:]})
+
+        files = []
+        for uf, image, target, pulled_ref in plans:
+            if pulled_ref == image:
+                continue
+            try:
+                files.append(self._rewrite_image_tag(uf, target))
+            except ServiceError as exc:
+                return {
+                    "ok": False,
+                    "stage": "rewrite",
+                    "pod": pod.id,
+                    "errors": [{"id": uf.id, "error": str(exc)}],
+                    "pulled": pulled,
+                    "files": files,
+                }
 
         restart = self.systemd.action(pod.unit, "restart")
 
@@ -834,15 +973,16 @@ class Service:
                 side.append({"id": uf.id, "ok": res.ok, "output": res.message})
 
         with self.lock:
-            for uf, _image in images:
-                self.updates[uf.path.name] = self._check_one(uf)
+            for uf, _image, _target, _pulled in plans:
+                self.updates[uf.path.name] = self._check_one(self.find(uf.path.name))
             self._save_cache()
 
         return {
             "ok": restart.ok and all(entry["ok"] for entry in side),
             "stage": "restart",
             "pod": pod.id,
-            "members": [{"id": uf.id, "image": image} for uf, image in images],
+            "members": [{"id": uf.id, "image": pulled_ref} for uf, _i, _t, pulled_ref in plans],
+            "files": files,
             "pulled": pulled,
             "restart": restart.message,
             "side_restarts": side,
@@ -1018,6 +1158,35 @@ def _chown(path: Path, uid: int | None, gid: int | None) -> None:
         os.chown(path, uid, gid if gid is not None else -1)
     except OSError as exc:
         log.warning("cannot change owner of %s: %s", path, exc)
+
+
+def _replace_image_line(text: str, image: str) -> str | None:
+    """Replace the value on the Image= line, keeping the key as written.
+
+    Returns None when the file has no Image= line in [Container], which means
+    the value comes from a drop-in file and cannot be changed here.
+    """
+    lines = text.splitlines()
+    section = ""
+    target = None
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip()
+            continue
+        if section != "Container" or "=" not in line or stripped.startswith(("#", ";")):
+            continue
+        key = line.split("=", 1)[0]
+        if key.strip().lower() == "image":
+            target = index
+    if target is None:
+        return None
+    line = lines[target]
+    if line.rstrip().endswith("\\"):
+        return None
+    key = line.split("=", 1)[0]
+    lines[target] = f"{key}={image}"
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
 def _ports_text(ports) -> str:

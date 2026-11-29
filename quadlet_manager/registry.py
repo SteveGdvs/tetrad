@@ -5,7 +5,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -98,6 +100,89 @@ def parse_image_ref(value: str) -> ImageRef:
     if not tag and not digest:
         tag = "latest"
     return ImageRef(registry=registry, repository=repository, tag=tag, digest=digest)
+
+
+VERSION_RE = re.compile(r"^v?(\d+(?:\.\d+)*)(.*)$")
+
+
+def version_key(tag: str) -> tuple[tuple[int, ...], str] | None:
+    """Split a version-like tag into its numeric core and its suffix.
+
+    ``2026.8.4`` gives ``((2026, 8, 4), "")`` and ``v1.2.3-rc1`` gives
+    ``((1, 2, 3), "-rc1")``. Tags that do not start with a number, such as
+    ``latest`` or ``edge``, return ``None``.
+    """
+    match = VERSION_RE.match((tag or "").strip())
+    if not match:
+        return None
+    core = tuple(int(part) for part in match.group(1).split("."))
+    return core, match.group(2) or ""
+
+
+def _pad(core: tuple[int, ...], width: int) -> tuple[int, ...]:
+    return core + (0,) * (width - len(core))
+
+
+def newer_tag(current: str, tags: list[str]) -> tuple[str, str]:
+    """Find the newest tag that follows the version pattern of ``current``.
+
+    Returns ``(best, latest)``. ``best`` is the highest tag in the same series
+    as ``current``: same number of components, same leading components and the
+    same suffix, so the move stays a drop-in patch bump. ``latest`` is the
+    highest plain version tag in the repository, ignoring prerelease and
+    variant suffixes such as ``-rc1`` or ``-distroless``. Either value is an
+    empty string when nothing newer exists.
+    """
+    base = version_key(current)
+    if base is None:
+        return "", ""
+    core, suffix = base
+    # A single number is a rolling major stream (postgres:17), where the tag
+    # itself moves and the digest comparison already covers it. Offering "18"
+    # as a patch update would be a major upgrade, so say nothing.
+    if len(core) < 2:
+        return "", ""
+    parsed = [(tag, version_key(tag)) for tag in tags]
+    parsed = [(tag, key) for tag, key in parsed if key is not None]
+    width = max([len(core)] + [len(key[0]) for _tag, key in parsed])
+    best, best_core = "", None
+    latest, latest_core = "", None
+    for tag, key in parsed:
+        candidate, cand_suffix = key
+        if tag == current:
+            continue
+        if len(core) == 2:
+            # major.minor: the patch level lives in a longer tag (1.27 -> 1.27.4),
+            # while 1.31 is a minor bump and not a drop-in replacement.
+            same_patch = False
+        else:
+            same_patch = len(candidate) == len(core) and candidate[:-1] == core[:-1]
+        longer_patch = len(candidate) > len(core) and candidate[:len(core)] == core
+        if cand_suffix == suffix and (same_patch or longer_patch):
+            if best_core is None or _pad(candidate, width) > _pad(best_core, width):
+                best, best_core = tag, candidate
+        if not cand_suffix and len(candidate) >= 2:
+            if latest_core is None or _pad(candidate, width) > _pad(latest_core, width):
+                latest, latest_core = tag, candidate
+    if best_core is not None and _pad(best_core, width) <= _pad(core, width):
+        best = ""
+    if latest_core is not None and _pad(latest_core, width) <= _pad(core, width):
+        latest = ""
+    return best, latest
+
+
+def with_tag(image: str, tag: str) -> str:
+    """Return ``image`` with its tag replaced, keeping the original spelling.
+
+    A digest is dropped: the point of the change is to move to the tag, and a
+    pinned digest would keep the old image.
+    """
+    text = (image or "").strip().split("@", 1)[0]
+    slash = text.rfind("/")
+    colon = text.rfind(":")
+    if colon > slash:
+        text = text[:colon]
+    return f"{text}:{tag}" if tag else text
 
 
 @dataclass
@@ -229,6 +314,7 @@ class RegistryClient:
         self.insecure = insecure or set()
         self.timeout = timeout
         self._tokens: dict[tuple[str, str], str] = {}
+        self._tag_cache: dict[str, tuple[float, list[str]]] = {}
         self._ssl_default = ssl.create_default_context()
         self._ssl_insecure = ssl.create_default_context()
         self._ssl_insecure.check_hostname = False
@@ -305,13 +391,13 @@ class RegistryClient:
         for attempt in range(2):
             status, resp_headers, body = self._open("GET", base + path, headers, insecure=insecure)
             if status == 401 and attempt == 0:
+                # A cached token expires after a few minutes, so always ask for
+                # a fresh one here instead of reusing the stored value.
                 challenge = resp_headers.get("WWW-Authenticate", "")
-                token = self._tokens.get(cache_key)
-                if not token:
-                    token = self._token(challenge, ref)
-                    if token:
-                        self._tokens[cache_key] = token
+                self._tokens.pop(cache_key, None)
+                token = self._token(challenge, ref)
                 if token:
+                    self._tokens[cache_key] = token
                     headers["Authorization"] = f"Bearer {token}"
                     continue
             break
@@ -339,3 +425,66 @@ class RegistryClient:
             except json.JSONDecodeError:
                 parsed = None
         return RemoteManifest(digest=digest, media_type=media_type, body=parsed)
+
+    def tags(self, ref: ImageRef, limit: int = 2000, ttl: float = 300.0) -> list[str]:
+        """List the tags published for a repository.
+
+        Registries page long tag lists with a Link header, so this follows the
+        chain up to ``limit`` names. The result is cached per repository for
+        ``ttl`` seconds: one pod usually runs several containers from the same
+        image, and a check would otherwise ask for the same list once per
+        container.
+        """
+        key = f"{ref.api_host}/{ref.repository}"
+        now = time.monotonic()
+        cached = self._tag_cache.get(key)
+        if cached and now - cached[0] < ttl:
+            return list(cached[1])
+
+        base, insecure = self._base_url(ref)
+        url = f"{base}/v2/{ref.repository}/tags/list?n=200"
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        token = self._tokens.get((ref.api_host, ref.repository))
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        collected: list[str] = []
+        seen: set[str] = set()
+        pages = 0
+        refreshed = False
+        while url and len(collected) < limit and pages < 25:
+            pages += 1
+            status, resp_headers, body = self._open("GET", url, headers, insecure=insecure)
+            if status == 401 and not refreshed:
+                # Retry once with a brand new token: the cached one may have
+                # expired since the check started.
+                refreshed = True
+                self._tokens.pop((ref.api_host, ref.repository), None)
+                token = self._token(resp_headers.get("WWW-Authenticate", ""), ref)
+                if not token:
+                    raise RegistryError(f"not authorised to list tags for {ref.name}", 401)
+                self._tokens[(ref.api_host, ref.repository)] = token
+                headers["Authorization"] = f"Bearer {token}"
+                continue
+            if status == 404:
+                raise RegistryError(f"{ref.name} not found in {ref.registry}", 404)
+            if status == 429:
+                raise RegistryError(f"{ref.registry} rate limit reached, try later", 429)
+            if status == 401:
+                raise RegistryError(f"not authorised to list tags for {ref.name} (HTTP 401)", 401)
+            if status != 200:
+                raise RegistryError(f"{ref.registry} returned HTTP {status} for the tag list", status)
+            try:
+                payload = json.loads(body or b"{}")
+            except json.JSONDecodeError:
+                raise RegistryError(f"invalid tag list from {ref.registry}")
+            for name in payload.get("tags") or []:
+                if isinstance(name, str) and name not in seen:
+                    seen.add(name)
+                    collected.append(name)
+            link = resp_headers.get("Link", "") or ""
+            match = re.search(r'<([^>]+)>;\s*rel="next"', link)
+            url = urllib.parse.urljoin(base + "/", match.group(1)) if match else ""
+
+        self._tag_cache[key] = (now, collected)
+        return list(collected)
