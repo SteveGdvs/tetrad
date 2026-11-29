@@ -1,0 +1,16 @@
+[Unit]
+Description=Jellyfin media server
+
+[Container]
+Image=docker.io/jellyfin/jellyfin:10.10.3
+ContainerName=jellyfin
+AutoUpdate=registry
+Pod=media.pod
+Volume=media-data:/media:Z
+Environment=TZ=Europe/Athens
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7 @@
+# The target is a Linux host, so check out text files with LF even when the
+# repository is cloned on Windows. Without this, core.autocrlf=true gives
+# install.sh a CRLF shebang and bash refuses to run it on the server.
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.jpg binary

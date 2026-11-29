@@ -1,0 +1,407 @@
+# Quadlet Manager
+
+A small web interface and CLI for the podman quadlet units on one host. It lists
+every quadlet file, shows whether the container behind it is running, and tells
+you which images have a newer digest in the registry. Unit files can be edited
+from the same page; saving validates the file, reloads systemd, and restarts the
+unit if you ask it to.
+
+It is a single Python package with no third-party dependencies. It talks to
+`podman`, `systemctl`, `journalctl` and the registry HTTP API directly, so it
+works on a stock Debian install with podman and python3.
+
+## What it does
+
+- Discovers `.container`, `.kube`, `.pod`, `.network`, `.volume`, `.build`,
+  `.image` and `.socket` files in the normal quadlet directories.
+- Shows the systemd state and the matching container for each unit.
+- Compares the local image digest with the registry digest for the tag, so an
+  update is detected even when the tag has not changed. Multi-arch images are
+  resolved to the manifest for the local platform before comparing.
+- Flags images that are pinned by digest, built locally (`localhost/...`), or
+  not pulled yet, instead of pretending they are up to date.
+- Edits unit files with validation, a backup of the previous version, and an
+  automatic rollback if systemd refuses the generated unit.
+- Shows the generated unit from `/run/systemd/generator`, so you can see what
+  quadlet actually produced.
+- Streams journal output for a unit.
+- Optionally pulls a new image and restarts the unit, one at a time or all at
+  once.
+
+The CLI covers the same ground for scripting: `list`, `check`, `update`,
+`logs`, `validate`, `dirs`.
+
+## Requirements
+
+- Debian 12 or newer (or any distribution with python 3.11+ and systemd)
+- podman with quadlet support (podman 4.4+; the `podman` package on Debian 12
+  backports and Debian 13 includes it)
+- root, if you want to manage system units in `/etc/containers/systemd`, or to
+  manage other accounts' rootless units in one instance
+
+Rootless units work too: run the app as your user with `--user`. It then uses
+`systemctl --user` and looks in `~/.config/containers/systemd`.
+
+## Install
+
+Copy the directory to the server and run:
+
+```sh
+sudo ./install.sh
+```
+
+For a root install with default paths that manages the system units and every
+account's rootless units, behind a reverse proxy:
+
+```sh
+TOKEN=$(openssl rand -hex 24)
+echo "save this token: $TOKEN"
+sudo ./install.sh --all-users --token "$TOKEN"
+```
+
+The service still listens on `127.0.0.1:8765`; the proxy talks to that. Do not
+add `--bind 0.0.0.0` when the proxy runs on the same host.
+
+That installs to `/opt/quadlet-manager`, creates
+`/etc/systemd/system/quadlet-manager.service`, and starts it on
+`127.0.0.1:8765`. Reach it through an SSH tunnel:
+
+```sh
+ssh -L 8765:127.0.0.1:8765 user@server
+```
+
+then open <http://127.0.0.1:8765>.
+
+A token is required whenever the service is reachable by anyone but you. The
+installer refuses a non-loopback `--bind` without one. The token is written to
+`/etc/quadlet-manager.env` (mode 600) and is not printed again, so save it:
+
+```sh
+TOKEN=$(openssl rand -hex 24)
+sudo ./install.sh --bind 0.0.0.0 --token "$TOKEN"
+```
+
+Binding a public address is only needed when the proxy runs on another host.
+With a proxy on the same host, leave the default loopback bind. Options:
+`--system`, `--all-users`, `--user`, `--port`, `--bind`, `--token`, `--prefix`,
+`--state-dir`, `--bin-dir`, `--uninstall`, `--purge`.
+
+Nothing has to live under `/opt`:
+
+```sh
+sudo ./install.sh \
+  --prefix /srv/quadlet-manager \
+  --state-dir /srv/quadlet-manager-state \
+  --bin-dir /usr/local/sbin
+```
+
+`--prefix` moves the program (one directory of Python and HTML), `--state-dir`
+moves backups and the update cache, and `--bin-dir` moves the `quadlet-manager`
+command. The systemd unit itself stays in `/etc/systemd/system`, which is where
+systemd looks for it.
+
+The chosen paths are recorded in `/etc/quadlet-manager.install` (or
+`~/.config/quadlet-manager.install`), so `sudo ./install.sh --uninstall` removes
+a relocated install without repeating the options.
+
+For a rootless account, run the installer as that account, without sudo:
+
+```sh
+./install.sh --user
+```
+
+That installs under `~/.local/share/quadlet-manager`, writes
+`~/.config/systemd/user/quadlet-manager.service`, and starts it with
+`systemctl --user` on `127.0.0.1:8765`. The `quadlet-manager` command lands in
+`~/.local/bin`. A user service stops when the account logs out unless lingering
+is on:
+
+```sh
+sudo loginctl enable-linger "$USER"
+```
+
+You can also run it straight from a checkout without installing:
+
+```sh
+sudo python3 -m quadlet_manager serve --system --listen 127.0.0.1:8765
+python3 -m quadlet_manager serve --user --listen 127.0.0.1:8765
+```
+
+## Behind a reverse proxy
+
+Terminate TLS at the proxy and forward to `127.0.0.1:8765`. The proxy must pass
+the original `Host` header: the app rejects a mutating request whose `Origin`
+does not match `Host`. It must also send `X-Forwarded-Proto`, which marks the
+session cookie `Secure` when the request arrived over HTTPS.
+
+nginx (Debian's 1.22 syntax):
+
+```nginx
+server {
+    listen 80;
+    server_name quadlets.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name quadlets.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/quadlets.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/quadlets.example.com/privkey.pem;
+
+    client_max_body_size 2m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+}
+```
+
+Use `$http_host`, not `$host`: `$host` drops a non-default port, while the
+browser's `Origin` keeps it, and the request would be refused as cross-origin.
+The long timeouts cover image pulls and registry checks, which can outlast the
+60-second default.
+
+Caddy does the same without the header bookkeeping:
+
+```caddyfile
+quadlets.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Serve it on a dedicated hostname, not a subpath: the API and UI use absolute
+paths such as `/api/state` and do not support a path prefix.
+
+## Updating
+
+Copy the newer checkout to the server and run its installer with `--update`:
+
+```sh
+cd /tmp/quadlet-manager-new
+sudo ./install.sh --update          # system install
+./install.sh --update --user        # rootless install
+```
+
+It reads the install manifest, keeps the program/state/bin paths, port, bind,
+token and `--all-users` setting, swaps the code, rewrites the unit, and restarts.
+If the new version does not stay running, the previous program and unit are put
+back automatically and the command exits non-zero.
+
+`--port`, `--bind`, `--token`, `--clear-token`, `--all-users` and
+`--no-all-users` can be combined with `--update` to change those settings in the
+same step.
+
+The manifest is what makes this work. An install made before the manifest
+existed has none; re-run the installer once with its original options, and later
+updates can use `--update`.
+
+## Using it
+
+The **Units** tab lists every file, grouped by account and then by kind. A green
+dot means the unit is active, red means failed. An amber dot on the right means
+the image has an update. The account selector above the list filters it to one
+account.
+
+The detail page has four tabs:
+
+- **Overview** — image, digests, container state, ports, restart count, and the
+  parsed contents of the file. The Auto-update card has an Enable/Disable button
+  that adds or removes `AutoUpdate=registry` and restarts the unit so the label
+  takes effect.
+- **Edit** — a plain text editor with line numbers. **Validate** runs the local
+  checks and the real quadlet generator against a temporary copy. **Save**
+  writes the file, runs `systemctl daemon-reload`, and restarts the unit if the
+  checkbox is ticked. The previous version is kept under
+  `/var/lib/quadlet-manager/backups/`.
+- **Generated unit** — the file quadlet wrote to `/run/systemd/generator`.
+- **Logs** — the last 300 journal lines, with a refresh button.
+
+The **Updates** tab shows the image comparison for every container unit, with a
+short digest for the installed and registry versions. **Update** runs
+`podman pull` and then `systemctl restart`. **Update all** does the same for
+every unit that has an update, one at a time. The tab also shows whether
+`podman-auto-update.timer` is active and can run `podman auto-update --dry-run`
+to see what podman itself would do.
+
+## Managing every account
+
+One root instance can manage the system units and each account's rootless units
+at the same time:
+
+```sh
+sudo ./install.sh --all-users
+```
+
+It picks up human accounts (uid 1000 or above, a real home directory, and either
+a quadlet directory or a running user manager), reads units from each account's
+`~/.config/containers/systemd`, and runs that account's commands through
+`runuser -u <name> --` with `HOME` and `XDG_RUNTIME_DIR` set. `systemctl --user`
+talks to that account's own manager, and `podman` sees that account's images and
+storage. Unit ids in the API become `<account>:<file>`.
+
+The search is recursive, the way Quadlet itself works, so a layout such as
+`/etc/containers/systemd/authentik/authentik.container` is found. The `users`
+directory under a quadlet root is treated per account: the system scope ignores
+it, and each user scope reads only its own uid directory plus shared files.
+
+Limit it to specific accounts, or add an account that is not in passwd:
+
+```sh
+sudo ./install.sh --all-users --users media,apps
+sudo python3 -m quadlet_manager serve --system --users media=/srv/media
+```
+
+An account whose user manager is not running (no login session, no lingering)
+is still listed and its files can be edited, but status and start/stop are
+unavailable. Enable lingering for accounts that must stay controllable:
+
+```sh
+sudo loginctl enable-linger media
+```
+
+The update check runs once per account with that account's registry credentials
+(`~/.config/containers/auth.json` or `$XDG_RUNTIME_DIR/containers/auth.json`).
+Backups are kept under `/var/lib/quadlet-manager/users/<name>/`, so the same
+filename in two accounts never collides.
+
+Because the service runs as root and can edit any listed account's units, the
+loopback-binding and token advice above matters more here, not less.
+
+Pod units (`.pod`) are listed, inspected and edited like any other file in the
+same account. The `.container` files that join a pod supply the images the
+update checker compares.
+
+## How update detection works
+
+For each `Image=` reference the manager:
+
+1. Reads the local image's digest and its `RepoDigests` with
+   `podman image inspect`.
+2. Asks the registry for the digest behind the tag (`GET /v2/<repo>/manifests/<tag>`)
+   using the same `Accept` headers podman uses.
+3. If the digests match, the image is up to date. If they differ, it looks up
+   the manifest for the local OS/architecture inside the multi-arch index and
+   compares that digest too. This avoids false "update available" reports when
+   podman stored the platform manifest digest rather than the index digest.
+
+Credentials are read from the usual podman auth files (`$REGISTRY_AUTH_FILE`,
+`$XDG_RUNTIME_DIR/containers/auth.json`, `~/.config/containers/auth.json`,
+`/run/containers/<uid>/auth.json`, `/etc/containers/auth.json`), so private
+registries work if `podman login` already works on that host.
+
+Results are cached in `/var/lib/quadlet-manager/updates-cache.json` for 30
+minutes (`--check-ttl`). A check runs in the background on first start and
+whenever you press **Check for updates**.
+
+## CLI
+
+```sh
+quadlet-manager list                     # table of units and their state
+quadlet-manager check                    # update check, no server
+quadlet-manager check --fail-on-updates  # exit 1 if something is outdated
+quadlet-manager update nginx.container   # pull + restart one unit
+quadlet-manager update alice:nginx.container   # the same name in alice's account
+quadlet-manager update --all             # check first, then update what is outdated
+quadlet-manager logs nginx.container -n 100
+quadlet-manager validate nginx.container # lint + generator, no write
+quadlet-manager dirs                     # accounts, search paths, permissions
+```
+
+`check` is quiet enough for a timer or a monitoring script. Example timer:
+
+```ini
+# /etc/systemd/system/quadlet-check.service
+[Unit]
+Description=Check quadlet images for updates
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/quadlet-manager check --fail-on-updates
+```
+
+Point `OnFailure=` at a unit that sends you mail or a notification, or run
+`quadlet-manager check --json` and parse it.
+
+## Backups and rollback
+
+Every save, delete and restore first copies the current file to
+`/var/lib/quadlet-manager/backups/<timestamp>/<file>`. The 20 newest sets are
+kept. The Edit tab has a backup picker and a Restore button.
+
+After a save the manager reloads systemd and checks that the unit still loads.
+If the unit was healthy before the edit and systemd now reports
+`LoadState=not-found` or `bad-setting`, the previous file is put back
+automatically and the error is returned instead of leaving a broken unit in
+place.
+
+## Security
+
+The process can edit root-owned unit files and restart services, so treat it
+like any other root tool:
+
+- It binds to `127.0.0.1` by default. Prefer an SSH tunnel over exposing it.
+- If you bind to a public address, a token is mandatory and enforced on the API
+  as well as the UI.
+- Requests that change state are checked against the `Origin` header to block
+  cross-site form posts, and the session cookie is `HttpOnly` and `SameSite=Strict`.
+- Unit names are validated against a strict pattern and resolved inside the
+  configured quadlet directories; no path from a request is used directly.
+- Commands are executed without a shell.
+
+## Troubleshooting
+
+**"quadlet generator not found"** — the validation falls back to local checks.
+Install the podman package that ships `/usr/libexec/podman/quadlet`, or pass
+`--quadlet-bin`.
+
+**Units show as `not-found`** — the file may be in a directory quadlet does not
+scan, or the generated unit failed. Check `journalctl -u <name>.service` and
+`systemctl status <name>.service`.
+
+**"not authorised" / 401 from a registry** — the image is private and no
+credentials were found. Run `podman login` as the same user that runs the
+manager, or point `REGISTRY_AUTH_FILE` at an auth file.
+
+**429 from Docker Hub** — anonymous pulls are rate limited per IP. Log in with
+`podman login docker.io` or wait; the error is shown per unit and does not stop
+the rest of the check.
+
+**Edits are refused as "not writable"** — the file is in `/usr/share/containers/systemd`
+(vendor units), `/run` (transient), or the process lacks permission. Vendor
+units should be overridden by a file with the same name in `/etc/containers/systemd`.
+
+**Rootless** — run with `--user` as the account that owns the units. The app
+then uses `systemctl --user` and `journalctl --user`.
+
+## Limitations
+
+- Drop-in directories (`<name>.container.d/`) are detected and shown, but only
+  the main file is edited.
+- No support for remote podman sockets; it manages the host it runs on.
+- The update check reads manifests, not image configs, so it will not tell you
+  what changed inside an image — only that the digest moved.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests        # unit tests
+python3 tests/demo_server.py                 # UI against fake podman, port 8765
+python3 tests/e2e_api.py http://127.0.0.1:8765
+
+# multi-account mode with two fake users
+python3 tests/demo_server.py --multi --listen 127.0.0.1:8770
+python3 tests/e2e_multi.py http://127.0.0.1:8770
+```
+
+`tests/fakebin/` contains stand-ins for podman, systemctl and journalctl that
+answer the same commands the app uses. They make it possible to exercise the
+whole interface on a machine without podman.

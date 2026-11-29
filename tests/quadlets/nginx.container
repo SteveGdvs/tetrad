@@ -1,0 +1,17 @@
+[Unit]
+Description=NGINX reverse proxy
+
+[Container]
+Image=docker.io/library/nginx:1.27
+ContainerName=nginx
+AutoUpdate=registry
+PublishPort=8080:80
+Volume=nginx-data:/usr/share/nginx/html:Z
+Network=media.network
+Environment=TZ=Europe/Athens
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

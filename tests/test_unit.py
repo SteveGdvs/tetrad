@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Unit tests for the pieces that do not need podman.
+
+    python -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from quadlet_manager import quadlets
+from quadlet_manager.config import Config
+from quadlet_manager.contexts import build_contexts
+from quadlet_manager.manager import Manager
+from quadlet_manager.service import ServiceError
+from quadlet_manager.registry import (
+    ImageRef,
+    RemoteManifest,
+    load_auth_file,
+    parse_challenge,
+    parse_image_ref,
+)
+from quadlet_manager.service import _ports_text, now_iso
+from quadlet_manager.system import ImageInfo, digest_of
+
+
+class ImageRefTests(unittest.TestCase):
+    def test_short_name_gets_docker_hub(self):
+        ref = parse_image_ref("nginx")
+        self.assertEqual(ref.registry, "docker.io")
+        self.assertEqual(ref.repository, "library/nginx")
+        self.assertEqual(ref.tag, "latest")
+        self.assertEqual(str(ref), "docker.io/library/nginx:latest")
+
+    def test_namespaced_name(self):
+        ref = parse_image_ref("grafana/grafana:11.2.0")
+        self.assertEqual(ref.registry, "docker.io")
+        self.assertEqual(ref.repository, "grafana/grafana")
+        self.assertEqual(ref.tag, "11.2.0")
+
+    def test_registry_with_port(self):
+        ref = parse_image_ref("localhost:5000/team/app:1.2")
+        self.assertEqual(ref.registry, "localhost:5000")
+        self.assertEqual(ref.repository, "team/app")
+        self.assertEqual(ref.tag, "1.2")
+
+    def test_digest_reference(self):
+        digest = "sha256:" + "a" * 64
+        ref = parse_image_ref(f"quay.io/org/app@{digest}")
+        self.assertEqual(ref.registry, "quay.io")
+        self.assertEqual(ref.repository, "org/app")
+        self.assertIsNone(ref.tag)
+        self.assertTrue(ref.pinned)
+
+    def test_docker_hub_alias_normalised(self):
+        ref = parse_image_ref("index.docker.io/library/redis:7")
+        self.assertEqual(ref.registry, "docker.io")
+        self.assertEqual(ref.api_host, "registry-1.docker.io")
+
+    def test_invalid_digest_rejected(self):
+        with self.assertRaises(ValueError):
+            parse_image_ref("alpine@sha256:abc")
+
+    def test_empty_rejected(self):
+        with self.assertRaises(ValueError):
+            parse_image_ref("")
+
+
+class ChallengeTests(unittest.TestCase):
+    def test_bearer_challenge(self):
+        header = 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/nginx:pull"'
+        parsed = parse_challenge(header)
+        self.assertEqual(parsed["realm"], "https://auth.docker.io/token")
+        self.assertEqual(parsed["service"], "registry.docker.io")
+        self.assertEqual(parsed["scope"], "repository:library/nginx:pull")
+
+    def test_unquoted_values(self):
+        parsed = parse_challenge("Basic realm=registry")
+        self.assertEqual(parsed["realm"], "registry")
+
+
+class ManifestTests(unittest.TestCase):
+    def test_platform_lookup(self):
+        manifest = RemoteManifest(
+            digest="sha256:" + "1" * 64,
+            body={
+                "manifests": [
+                    {"digest": "sha256:amd", "platform": {"os": "linux", "architecture": "amd64"}},
+                    {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+                    {"digest": "sha256:att", "platform": {"os": "unknown", "architecture": "unknown"}},
+                ]
+            },
+        )
+        self.assertTrue(manifest.is_index)
+        self.assertEqual(manifest.platform_digest("amd64", "linux"), "sha256:amd")
+        self.assertEqual(manifest.platform_digest("arm64", "linux", "v8"), "sha256:arm")
+        self.assertIsNone(manifest.platform_digest("riscv64", "linux"))
+
+    def test_single_manifest_is_not_index(self):
+        manifest = RemoteManifest(digest="sha256:x", body={"config": {}, "layers": []})
+        self.assertFalse(manifest.is_index)
+
+
+class ParserTests(unittest.TestCase):
+    TEXT = """# comment
+[Unit]
+Description=Test unit
+
+[Container]
+Image=nginx:1.27
+Environment=FOO=bar \\
+    BAZ=qux
+PublishPort=8080:80
+PublishPort=8443:443
+"""
+
+    def test_entries(self):
+        entries, problems = quadlets.parse_unit_text(self.TEXT)
+        self.assertEqual(problems, [])
+        values = [e.value for e in entries if e.key == "Environment"]
+        self.assertEqual(values, ["FOO=bar BAZ=qux"])
+        self.assertEqual(len([e for e in entries if e.key == "PublishPort"]), 2)
+
+    def test_sections(self):
+        entries, _ = quadlets.parse_unit_text(self.TEXT)
+        self.assertEqual(entries[0].section, "Unit")
+        self.assertEqual(entries[1].section, "Container")
+
+    def test_line_without_equals_reported(self):
+        _, problems = quadlets.parse_unit_text("[Container]\nImage=nginx\nbroken line\n")
+        self.assertEqual(len(problems), 1)
+
+    def test_load_and_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.container"
+            path.write_text(self.TEXT)
+            uf = quadlets.load(path)
+            self.assertEqual(uf.name, "demo")
+            self.assertEqual(uf.unit, "demo.service")
+            self.assertEqual(uf.value("Image", "Container"), "nginx:1.27")
+            self.assertEqual(len(uf.values("PublishPort")), 2)
+
+
+class SetKeyTests(unittest.TestCase):
+    def test_replace(self):
+        text = "[Container]\nImage=nginx\nAutoUpdate=registry\n"
+        self.assertIn("AutoUpdate=none", quadlets.set_key(text, "Container", "AutoUpdate", "none"))
+
+    def test_remove(self):
+        text = "[Container]\nImage=nginx\nAutoUpdate=registry\n"
+        self.assertEqual(quadlets.set_key(text, "Container", "AutoUpdate", None), "[Container]\nImage=nginx\n")
+
+    def test_add_to_existing_section(self):
+        text = "[Container]\nImage=nginx\n\n[Service]\nRestart=always\n"
+        out = quadlets.set_key(text, "Container", "AutoUpdate", "registry")
+        self.assertIn("Image=nginx\nAutoUpdate=registry\n", out)
+        self.assertLess(out.index("AutoUpdate"), out.index("[Service]"))
+
+    def test_add_missing_section(self):
+        text = "[Container]\nImage=nginx\n"
+        out = quadlets.set_key(text, "Service", "Restart", "always")
+        self.assertIn("[Service]\nRestart=always", out)
+
+
+class LintTests(unittest.TestCase):
+    def test_missing_image_is_error(self):
+        issues = quadlets.lint("[Container]\nAutoUpdate=registry\n", "container")
+        self.assertTrue(any(sev == "error" and "Image" in msg for sev, msg in issues))
+
+    def test_unknown_key_warns(self):
+        issues = quadlets.lint("[Container]\nImage=nginx\nImgae=typo\n", "container")
+        self.assertTrue(any(sev == "warning" and "Imgae" in msg for sev, msg in issues))
+
+    def test_valid_unit_clean(self):
+        text = "[Unit]\nDescription=x\n\n[Container]\nImage=nginx\nPublishPort=80:80\n"
+        self.assertEqual([i for i in quadlets.lint(text, "container") if i[0] == "error"], [])
+
+    def test_empty_file(self):
+        self.assertEqual(quadlets.lint("", "container")[0][0], "error")
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_kinds_sharing_a_stem_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "media.pod").write_text("[Pod]\nPodName=media\n")
+            (root / "media.network").write_text("[Network]\nNetworkName=media\n")
+            (root / "media.volume").write_text("[Volume]\nVolumeName=media\n")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            names = {u.path.name for u in quadlets.discover(config)}
+            self.assertEqual(names, {"media.pod", "media.network", "media.volume"})
+
+    def test_same_unit_name_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.container").write_text("[Container]\nImage=nginx\n")
+            (root / "app.kube").write_text("[Kube]\nYaml=app.yaml\n")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            units = quadlets.discover(config)
+            self.assertTrue(all(u.conflict for u in units))
+
+    def test_lower_priority_directory_shadowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            high, low = root / "etc", root / "usr"
+            high.mkdir(); low.mkdir()
+            (high / "app.container").write_text("[Container]\nImage=nginx:1\n")
+            (low / "app.container").write_text("[Container]\nImage=nginx:2\n")
+            config = Config(scope="system", quadlet_dirs=[high, low], state_dir=root / "state")
+            units = quadlets.discover(config)
+            self.assertEqual(len(units), 1)
+            self.assertEqual(units[0].path, high / "app.container")
+
+    def test_nested_directories_are_searched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "authentik").mkdir()
+            (root / "authentik" / "authentik.container").write_text("[Container]\nImage=nginx\n")
+            (root / "apps" / "web").mkdir(parents=True)
+            (root / "apps" / "web" / "web.container").write_text("[Container]\nImage=nginx\n")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            names = {u.path.name for u in quadlets.discover(config)}
+            self.assertEqual(names, {"authentik.container", "web.container"})
+
+    def test_system_scope_ignores_users_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "users" / "1000").mkdir(parents=True)
+            (root / "users" / "1000" / "alice.container").write_text("[Container]\nImage=nginx\n")
+            (root / "shared.container").write_text("[Container]\nImage=nginx\n")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            names = {u.path.name for u in quadlets.discover(config)}
+            self.assertEqual(names, {"shared.container"})
+
+    def test_user_scope_reads_only_own_uid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            users = root / "users"
+            for uid, name in (("1000", "alice"), ("1001", "bob")):
+                (users / uid).mkdir(parents=True)
+                (users / uid / f"{name}.container").write_text("[Container]\nImage=nginx\n")
+            (users / "shared.container").write_text("[Container]\nImage=nginx\n")
+            config = Config(scope="user", uid=1000, quadlet_dirs=[users], state_dir=root / "state")
+            names = {u.path.name for u in quadlets.discover(config)}
+            self.assertEqual(names, {"alice.container", "shared.container"})
+
+    def test_nested_dropins_are_attached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app").mkdir()
+            (root / "app" / "app.container").write_text("[Container]\nImage=nginx\n")
+            dropins = root / "app" / "app.container.d"
+            dropins.mkdir()
+            (dropins / "10-label.conf").write_text("[Container]\nLabel=test=1\n")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            units = quadlets.discover(config)
+            self.assertEqual(len(units), 1)
+            self.assertEqual([p.name for p in units[0].dropins], ["10-label.conf"])
+
+    def test_same_name_in_two_subdirectories_conflicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for sub in ("one", "two"):
+                (root / sub).mkdir()
+                (root / sub / "app.container").write_text("[Container]\nImage=nginx\n")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            units = quadlets.discover(config)
+            self.assertEqual(len(units), 2)
+            self.assertTrue(all(u.conflict for u in units))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_writable_inside_configured_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "app.container"
+            path.write_text("x")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state")
+            self.assertTrue(config.writable(path))
+
+    def test_outside_configured_dir_is_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "app.container"
+            path.write_text("x")
+            config = Config(scope="system", quadlet_dirs=[root / "units"], state_dir=root / "state")
+            self.assertFalse(config.writable(path))
+
+    def test_read_only_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "app.container"
+            path.write_text("x")
+            config = Config(scope="system", quadlet_dirs=[root], state_dir=root / "state", write_enabled=False)
+            self.assertFalse(config.writable(path))
+
+
+class MultiUserTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.root = root
+        self.system_dir = root / "system"
+        self.system_dir.mkdir()
+        (self.system_dir / "nginx.container").write_text("[Container]\nImage=nginx\n")
+        self.homes = {}
+        for name in ("alice", "bob"):
+            home = root / name
+            units = home / ".config/containers/systemd"
+            units.mkdir(parents=True)
+            (units / f"{name}.container").write_text(f"[Container]\nImage=redis\nContainerName={name}\n")
+            self.homes[name] = home
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _manager(self, users=True):
+        base = Config(
+            scope="system",
+            quadlet_dirs=[self.system_dir],
+            state_dir=self.root / "state",
+            multi_user=users,
+            users=[f"alice={self.homes['alice']}", f"bob={self.homes['bob']}"] if users else [],
+        )
+        return Manager(base)
+
+    def test_contexts_and_dirs(self):
+        manager = self._manager()
+        self.assertEqual([c.id for c in manager.contexts], ["system", "alice", "bob"])
+        alice = manager.contexts[1]
+        self.assertEqual(alice.scope, "user")
+        self.assertIn(self.homes["alice"] / ".config/containers/systemd", alice.dirs)
+        self.assertEqual(alice.state_dir, self.root / "state" / "users" / "alice")
+        config = alice.config(manager.base)
+        self.assertEqual(config.scope, "user")
+        self.assertEqual(config.run_as, ["runuser", "-u", "alice", "--"])
+        self.assertEqual(config.env["HOME"], str(self.homes["alice"]))
+        self.assertEqual(config.systemctl_argv()[-1], "--user")
+
+    def test_single_context_keeps_plain_ids(self):
+        single = Config(
+            scope="system", quadlet_dirs=[self.system_dir], state_dir=self.root / "state"
+        )
+        manager = Manager(single)
+        self.assertFalse(manager.multi)
+        self.assertEqual(manager.qualify("system", "nginx.container"), "nginx.container")
+
+    def test_multi_context_prefixes_ids(self):
+        manager = self._manager()
+        self.assertTrue(manager.multi)
+        self.assertEqual(manager.qualify("alice", "alice.container"), "alice:alice.container")
+
+    def test_resolve_composite_and_bare(self):
+        manager = self._manager()
+        service, uf = manager.resolve("alice:alice.container")
+        self.assertEqual(service.config.context_id, "alice")
+        self.assertEqual(uf.path.name, "alice.container")
+
+        service, uf = manager.resolve("nginx.container")
+        self.assertEqual(service.config.context_id, "system")
+
+        service, uf = manager.resolve("alice.container")
+        self.assertEqual(service.config.context_id, "alice")
+
+    def test_ambiguous_bare_name(self):
+        for name, home in self.homes.items():
+            (home / ".config/containers/systemd" / "shared.container").write_text(
+                "[Container]\nImage=nginx\n"
+            )
+        manager = self._manager()
+        with self.assertRaises(ServiceError) as ctx:
+            manager.resolve("shared.container")
+        self.assertEqual(ctx.exception.status, 409)
+
+    def test_unknown_context(self):
+        manager = self._manager()
+        with self.assertRaises(ServiceError) as ctx:
+            manager.resolve("carol:carol.container")
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_build_contexts_without_users_is_system_only(self):
+        config = Config(scope="system", quadlet_dirs=[self.system_dir], state_dir=self.root / "state")
+        self.assertEqual([c.id for c in build_contexts(config)], ["system"])
+
+
+class HelperTests(unittest.TestCase):
+    def test_unit_names(self):
+        self.assertEqual(quadlets.unit_name("app", "container"), "app.service")
+        self.assertEqual(quadlets.unit_name("app", "network"), "app-network.service")
+        self.assertEqual(quadlets.unit_name("app", "socket"), "app-socket.socket")
+
+    def test_digest_of(self):
+        self.assertEqual(digest_of("docker.io/library/nginx@sha256:abc"), "sha256:abc")
+        self.assertEqual(digest_of("docker.io/library/nginx:1.27"), "")
+
+    def test_ports_text(self):
+        ports = [{"host_ip": "0.0.0.0", "host_port": 8080, "container_port": 80, "protocol": "tcp"}]
+        self.assertEqual(_ports_text(ports), "8080->80/tcp")
+
+    def test_image_size(self):
+        info = ImageInfo(ref="x", size=192_000_000)
+        self.assertEqual(info.size_text, "192.0 MB")
+
+    def test_now_iso_parses(self):
+        from datetime import datetime
+        self.assertIsInstance(datetime.fromisoformat(now_iso()), datetime)
+
+    def test_auth_file_parsing(self):
+        import base64
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "auth.json"
+            encoded = base64.b64encode(b"user:secret").decode()
+            path.write_text(json.dumps({"auths": {"https://index.docker.io/v1/": {"auth": encoded}}}))
+            auth = load_auth_file(path)
+            self.assertEqual(auth["docker.io"], ("user", "secret"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,8 @@
+[Unit]
+Description=media volume
+
+[Volume]
+VolumeName=media-data
+
+[Install]
+WantedBy=default.target

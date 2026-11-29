@@ -1,0 +1,11 @@
+[Unit]
+Description=Media pod
+
+[Pod]
+PodName=media
+PublishPort=8096:8096
+PublishPort=7359:7359/udp
+Network=media.network
+
+[Install]
+WantedBy=default.target

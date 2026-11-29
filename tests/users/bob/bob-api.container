@@ -1,0 +1,14 @@
+[Unit]
+Description=Bob API cache
+
+[Container]
+Image=docker.io/library/redis:7
+ContainerName=bob-api
+PublishPort=6380:6379
+Volume=bob-api-data:/data:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

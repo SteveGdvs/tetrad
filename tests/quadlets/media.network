@@ -1,0 +1,9 @@
+[Unit]
+Description=media network
+
+[Network]
+NetworkName=media
+Subnet=10.89.0.0/24
+
+[Install]
+WantedBy=default.target

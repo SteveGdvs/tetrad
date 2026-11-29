@@ -1,0 +1,20 @@
+[Unit]
+Description=PostgreSQL
+
+[Container]
+Image=docker.io/library/postgres:17
+ContainerName=postgres
+AutoUpdate=registry
+PublishPort=5432:5432
+Volume=postgres-data:/var/lib/postgresql/data:Z
+Environment=POSTGRES_PASSWORD=example
+Environment=POSTGRES_DB=app
+HealthCmd=pg_isready -U postgres
+HealthInterval=10s
+HealthRetries=5
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

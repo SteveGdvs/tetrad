@@ -1,0 +1,14 @@
+[Unit]
+Description=Uptime Kuma
+
+[Container]
+Image=localhost/uptime-kuma:latest
+ContainerName=uptime-kuma
+PublishPort=3001:3001
+Volume=uptime-kuma-data:/app/data:Z
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

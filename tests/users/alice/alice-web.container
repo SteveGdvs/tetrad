@@ -1,0 +1,15 @@
+[Unit]
+Description=Alice web frontend
+
+[Container]
+Image=docker.io/library/nginx:1.27
+ContainerName=alice-web
+AutoUpdate=registry
+PublishPort=8081:80
+Volume=alice-web:/usr/share/nginx/html:Z
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

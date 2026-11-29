@@ -1,0 +1,1046 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quadlet Manager</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0a0e13;
+    --panel: #10161e;
+    --panel-2: #0c1218;
+    --border: #1e2835;
+    --border-soft: #182130;
+    --text: #dbe3ee;
+    --muted: #8797ab;
+    --dim: #5f6d80;
+    --accent: #4da3ff;
+    --accent-dim: #1d3a5c;
+    --green: #3fb950;
+    --amber: #d29922;
+    --red: #f85149;
+    --purple: #a371f7;
+    --cyan: #39c5cf;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text); overflow: hidden;
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: var(--accent); text-decoration: none; }
+  ::selection { background: #23476e; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #232e3d; border-radius: 6px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-track { background: transparent; }
+
+  /* ---------- top bar ---------- */
+  header {
+    height: 56px; flex: none; display: flex; align-items: center; gap: 14px;
+    padding: 0 18px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, #0f1620, #0b1017);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: .2px; }
+  .mark {
+    width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center;
+    background: linear-gradient(145deg, #1d4e86, #123253); border: 1px solid #2c6ba8;
+    color: #9fd0ff; font-size: 14px;
+  }
+  .brand small { color: var(--dim); font-weight: 500; margin-left: 2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px;
+    border-radius: 20px; font-size: 11px; font-weight: 600; letter-spacing: .3px;
+    background: #16202c; border: 1px solid #243040; color: var(--muted); text-transform: uppercase;
+  }
+  .pill.scope { color: #9ecbff; border-color: #23486f; background: #10202f; }
+  .spacer { flex: 1; }
+  .top-meta { color: var(--dim); font-size: 12px; display: flex; align-items: center; gap: 8px; }
+  .top-meta b { color: var(--muted); font-weight: 500; }
+
+  .btn {
+    height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid #2a3546;
+    background: #17202c; color: var(--text); cursor: pointer; display: inline-flex;
+    align-items: center; gap: 7px; white-space: nowrap; font-weight: 500;
+  }
+  .btn:hover { background: #1d2836; border-color: #36445a; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn.primary { background: #1f6feb; border-color: #2f81f7; color: #fff; }
+  .btn.primary:hover { background: #2a7bf5; }
+  .btn.danger { color: #ffb3ae; border-color: #5a2a2a; background: #2a1618; }
+  .btn.danger:hover { background: #3a1c1f; }
+  .btn.ghost { background: transparent; }
+  .btn.small { height: 26px; padding: 0 9px; font-size: 12px; }
+  .btn .spin {
+    width: 12px; height: 12px; border-radius: 50%; border: 2px solid #ffffff55;
+    border-top-color: #fff; animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- summary ---------- */
+  .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; padding: 12px 18px 0; }
+  .stat {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 12px; display: flex; align-items: center; gap: 12px; min-width: 0;
+  }
+  .stat .num { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .stat .lbl { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .stat .bar { width: 3px; align-self: stretch; border-radius: 3px; background: #2a3546; }
+  .stat.upd .num { color: var(--amber); }
+  .stat.upd .bar { background: var(--amber); }
+  .stat.bad .num { color: var(--red); }
+  .stat.bad .bar { background: var(--red); }
+  .stat.ok .num { color: var(--green); }
+  .stat.ok .bar { background: var(--green); }
+
+  /* ---------- tabs ---------- */
+  .tabs { display: flex; gap: 2px; padding: 12px 18px 0; align-items: center; }
+  .tab {
+    height: 32px; padding: 0 14px; border: 1px solid transparent; border-bottom: none;
+    border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px; font-weight: 550;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { background: var(--panel); border-color: var(--border); color: var(--text); }
+  .tab .count {
+    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #2b2413;
+    color: #e3b341; font-size: 11px; display: inline-grid; place-items: center; font-weight: 650;
+  }
+  .tab .count.zero { background: #16202c; color: var(--dim); }
+
+  /* ---------- main ---------- */
+  main {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr);
+    padding: 0 18px 16px; gap: 0;
+  }
+  main.single { grid-template-columns: minmax(0, 1fr); }
+  main.single .list-panel { display: none; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); min-height: 0;
+    display: flex; flex-direction: column;
+  }
+  .list-panel { border-radius: 10px 0 0 10px; border-right: none; }
+  .detail-panel { border-radius: 0 10px 10px 0; overflow: hidden; }
+  main.single .panel { border-radius: 10px; }
+
+  /* ---------- list ---------- */
+  .search { padding: 10px; border-bottom: 1px solid var(--border-soft); display: flex; gap: 6px; }
+  .search input {
+    flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid #243040;
+    background: var(--panel-2); outline: none;
+  }
+  .search select {
+    height: 30px; max-width: 128px; padding: 0 6px; border-radius: 7px; border: 1px solid #243040;
+    background: var(--panel-2); color: var(--text); outline: none; font-size: 12px;
+  }
+  .search input:focus { border-color: #2f5f95; }
+  .list { overflow: auto; padding: 6px; flex: 1; }
+  .group-label {
+    color: var(--dim); font-size: 10px; letter-spacing: 1.1px; text-transform: uppercase;
+    padding: 10px 8px 5px; font-weight: 700;
+  }
+  .group-label.ctx {
+    color: #9ecbff; font-size: 11px; letter-spacing: .6px; text-transform: none;
+    padding: 14px 8px 4px; border-top: 1px solid var(--border-soft); margin-top: 4px;
+  }
+  .group-label.ctx:first-child { border-top: none; margin-top: 0; padding-top: 8px; }
+  .badge.ctx { color: #c9d1d9; border-color: #3a4657; background: #1a2330; text-transform: none; letter-spacing: 0; font-size: 10.5px; }
+  .row {
+    display: flex; gap: 9px; align-items: flex-start; padding: 8px 9px; border-radius: 8px;
+    cursor: pointer; border: 1px solid transparent; position: relative;
+  }
+  .row:hover { background: #151d27; }
+  .row.active { background: #16212e; border-color: #27405c; }
+  .row .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: none; background: #3a4657; }
+  .row .dot.active { background: var(--green); box-shadow: 0 0 0 3px #3fb95022; }
+  .row .dot.failed { background: var(--red); box-shadow: 0 0 0 3px #f8514922; }
+  .row .dot.inactive { background: #4b586a; }
+  .row .dot.activating { background: var(--amber); }
+  .row-main { min-width: 0; flex: 1; }
+  .row-name { display: flex; align-items: center; gap: 6px; font-weight: 550; }
+  .row-name .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-sub {
+    color: var(--dim); font-family: var(--mono); font-size: 11px; margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .badge {
+    font-size: 9.5px; text-transform: uppercase; letter-spacing: .5px; padding: 1px 5px;
+    border-radius: 4px; border: 1px solid #2a3546; color: var(--muted); background: #141c26;
+    flex: none; font-weight: 650;
+  }
+  .badge.container { color: #79b8ff; border-color: #1f4a73; background: #0e1e2e; }
+  .badge.pod { color: #c9a4ff; border-color: #4b3272; background: #1a1226; }
+  .badge.network { color: #6fdde4; border-color: #1e5054; background: #0c1d1f; }
+  .badge.volume { color: #e3b341; border-color: #574316; background: #1e1808; }
+  .badge.kube { color: #7ee787; border-color: #24532c; background: #0d1c10; }
+  .badge.build { color: #ffa657; border-color: #5c3a1a; background: #1f1408; }
+  .badge.image { color: #ff9bce; border-color: #5d2440; background: #1f0d16; }
+  .badge.socket { color: #a5b4c8; }
+  .updot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--amber); flex: none; margin-top: 7px;
+    box-shadow: 0 0 0 3px #d2992220;
+  }
+  .empty { color: var(--dim); text-align: center; padding: 40px 16px; line-height: 1.7; }
+  .empty code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
+
+  /* ---------- detail ---------- */
+  .detail-head {
+    padding: 16px 20px 12px; border-bottom: 1px solid var(--border-soft);
+    display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+  }
+  .detail-title { font-size: 18px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+  .detail-path { font-family: var(--mono); font-size: 11px; color: var(--dim); margin-top: 3px; }
+  .detail-actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .state-chip {
+    display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px;
+    border-radius: 6px; font-size: 11.5px; font-weight: 600; background: #16202c;
+    border: 1px solid #243040; color: var(--muted);
+  }
+  .state-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: #4b586a; }
+  .state-chip.active { color: #7ee787; background: #0f2115; border-color: #1f4a2a; }
+  .state-chip.active .dot { background: var(--green); }
+  .state-chip.failed { color: #ffb3ae; background: #241416; border-color: #4d2426; }
+  .state-chip.failed .dot { background: var(--red); }
+  .state-chip.inactive { color: var(--muted); }
+
+  .detail-tabs { display: flex; gap: 2px; padding: 10px 20px 0; border-bottom: 1px solid var(--border-soft); }
+  .dt {
+    height: 30px; padding: 0 11px; border: none; border-bottom: 2px solid transparent;
+    background: none; color: var(--muted); cursor: pointer; font-weight: 550;
+  }
+  .dt:hover { color: var(--text); }
+  .dt.active { color: var(--text); border-bottom-color: var(--accent); }
+  .detail-body { padding: 16px 20px 24px; overflow: auto; flex: 1; min-height: 0; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+  .card { background: var(--panel-2); border: 1px solid var(--border-soft); border-radius: 9px; padding: 10px 12px; min-width: 0; }
+  .card .k { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .7px; font-weight: 700; }
+  .card .v { margin-top: 4px; font-size: 13px; overflow-wrap: anywhere; }
+  .card .v.mono { font-family: var(--mono); font-size: 12px; }
+  .card .sub { color: var(--dim); font-size: 11px; margin-top: 2px; }
+
+  .section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); font-weight: 700; margin: 22px 0 8px; }
+  .kv { border: 1px solid var(--border-soft); border-radius: 9px; overflow: hidden; }
+  .kv .sec { background: #0f1620; padding: 6px 12px; font-family: var(--mono); font-size: 11px; color: #9ecbff; border-bottom: 1px solid var(--border-soft); }
+  .kv .line { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px; padding: 5px 12px; border-bottom: 1px solid #141c26; }
+  .kv .line:last-child { border-bottom: none; }
+  .kv .line:nth-child(odd) { background: #0d131a; }
+  .kv .kk { color: var(--muted); font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
+  .kv .vv { font-family: var(--mono); font-size: 11.5px; color: #c6d3e2; overflow-wrap: anywhere; }
+
+  .notice { border-radius: 8px; padding: 9px 11px; margin: 10px 0; font-size: 12px; border: 1px solid; }
+  .notice.warn { background: #211a08; border-color: #5a4514; color: #e3b341; }
+  .notice.err { background: #241416; border-color: #5a2a2a; color: #ffb3ae; }
+  .notice.info { background: #0e1c2b; border-color: #1f3f5f; color: #9ecbff; }
+
+  /* ---------- editor ---------- */
+  .editor-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .editor-bar .spacer { flex: 1; }
+  .check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); user-select: none; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  .editor-wrap {
+    display: flex; border: 1px solid #243040; border-radius: 9px; overflow: hidden;
+    background: #0a0f15; height: 440px; min-height: 240px; resize: vertical;
+  }
+  .gutter {
+    padding: 10px 8px 10px 10px; text-align: right; color: #3c4859; font-family: var(--mono);
+    font-size: 12px; line-height: 19px; background: #0c1219; border-right: 1px solid #182130;
+    user-select: none; overflow: hidden; min-width: 42px;
+  }
+  textarea#editor {
+    flex: 1; border: none; outline: none; resize: none; background: transparent; color: #d6e2f0;
+    font-family: var(--mono); font-size: 12px; line-height: 19px; padding: 10px 12px;
+    white-space: pre; overflow: auto; tab-size: 2;
+  }
+  .validation { margin-top: 12px; }
+  .vline { display: flex; gap: 8px; padding: 5px 9px; border-radius: 6px; font-family: var(--mono); font-size: 11.5px; margin-bottom: 4px; }
+  .vline.error { background: #241416; color: #ffb3ae; }
+  .vline.warning { background: #211a08; color: #e3b341; }
+  .vline.ok { background: #0f2115; color: #7ee787; }
+  pre.out {
+    background: #0a0f15; border: 1px solid #1c2634; border-radius: 9px; padding: 11px 12px;
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.55; overflow: auto;
+    max-height: 420px; white-space: pre-wrap; color: #b9c8da; margin: 0;
+  }
+
+  /* ---------- updates view ---------- */
+  .updates-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
+  .updates-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+  table.upd { width: 100%; border-collapse: collapse; }
+  table.upd th {
+    text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .8px;
+    color: var(--dim); padding: 9px 12px; border-bottom: 1px solid var(--border-soft); font-weight: 700;
+  }
+  table.upd td { padding: 9px 12px; border-bottom: 1px solid #141c26; vertical-align: middle; }
+  table.upd tr:hover td { background: #0e151d; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+  .digest { color: var(--muted); }
+  .tag { color: #79b8ff; }
+  .upd-state { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .4px; }
+  .upd-state.available { color: var(--amber); }
+  .upd-state.ok { color: var(--green); }
+  .upd-state.unknown { color: var(--red); }
+  .upd-state.muted { color: var(--muted); }
+  .timer-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 18px; border-top: 1px solid var(--border-soft); }
+  .timer-box .t { color: var(--muted); font-size: 12px; }
+
+  /* ---------- modal / toast ---------- */
+  .toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+  .toast {
+    min-width: 240px; max-width: 440px; padding: 10px 12px; border-radius: 9px; font-size: 12.5px;
+    background: #16202c; border: 1px solid #2a3546; box-shadow: 0 8px 28px #0008; animation: in .16s ease-out;
+  }
+  .toast.err { border-color: #5a2a2a; background: #241416; color: #ffb3ae; }
+  .toast.ok { border-color: #1f4a2a; background: #0f2115; color: #7ee787; }
+  .toast pre { margin: 6px 0 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; max-height: 180px; overflow: auto; color: inherit; }
+  @keyframes in { from { transform: translateY(6px); opacity: 0; } }
+
+  .overlay {
+    position: fixed; inset: 0; background: #05080ccc; display: grid; place-items: center; z-index: 40;
+  }
+  .dialog { width: 420px; background: var(--panel); border: 1px solid #2a3546; border-radius: 12px; padding: 18px; box-shadow: 0 20px 60px #000a; }
+  .dialog h3 { margin: 0 0 6px; font-size: 15px; }
+  .dialog p { color: var(--muted); margin: 0 0 16px; }
+  .dialog .row2 { display: flex; gap: 8px; justify-content: flex-end; }
+
+  .form-row { margin-bottom: 12px; }
+  .form-row label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); font-weight: 700; margin-bottom: 5px; }
+  .form-row input, .form-row select {
+    width: 100%; height: 32px; padding: 0 9px; border-radius: 7px; border: 1px solid #243040;
+    background: var(--panel-2); outline: none;
+  }
+  .form-row input:focus, .form-row select:focus { border-color: #2f5f95; }
+  .hint { color: var(--dim); font-size: 11.5px; margin-top: 4px; }
+  .row-flex { display: flex; gap: 12px; }
+  .row-flex > * { flex: 1; }
+  .link { color: var(--accent); cursor: pointer; }
+  .link:hover { text-decoration: underline; }
+
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr; }
+    .list-panel { border-radius: 10px; border-right: 1px solid var(--border); max-height: 260px; }
+    .detail-panel { border-radius: 10px; border-top: none; }
+    .summary { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="mark">◈</div>
+    <span>Quadlet Manager</span>
+    <small id="scope-pill" class="pill scope">system</small>
+    <small id="podman-ver" class="pill">podman</small>
+  </div>
+  <div class="spacer"></div>
+  <div class="top-meta"><span id="lastcheck">not checked yet</span></div>
+  <button class="btn" id="newbtn">New unit</button>
+  <button class="btn primary" id="checkbtn">Check for updates</button>
+</header>
+
+<div class="summary" id="summary"></div>
+<div class="tabs">
+  <button class="tab active" id="tab-units" data-view="units">Units</button>
+  <button class="tab" id="tab-updates" data-view="updates">Updates <span class="count zero" id="upd-count">0</span></button>
+</div>
+
+<main id="main">
+  <aside class="panel list-panel">
+    <div class="search">
+      <input id="search" type="search" placeholder="Filter units, images…" autocomplete="off">
+      <select id="ctx-filter" title="Account"></select>
+    </div>
+    <div class="list" id="list"></div>
+  </aside>
+  <section class="panel detail-panel" id="detail"></section>
+</main>
+<div class="toasts" id="toasts"></div>
+
+<script>
+"use strict";
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const shortDigest = (d) => (d || "").split(":")[1]?.slice(0, 12) || "";
+
+const S = {
+  data: null,
+  route: { view: "units", id: null },
+  detail: null,
+  tab: "overview",
+  dirty: false,
+  logs: null,
+  dryrun: null,
+  checkTimer: null,
+};
+
+/* ---------- transport ---------- */
+async function request(path, opts = {}) {
+  const init = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (init.body && typeof init.body !== "string") {
+    init.body = JSON.stringify(init.body);
+    init.headers["Content-Type"] = "application/json";
+  }
+  const res = await fetch(path, init);
+  let data = null;
+  try { data = await res.json(); } catch { data = { error: res.statusText }; }
+  return { ok: res.ok, status: res.status, data };
+}
+async function api(path, opts = {}) {
+  const r = await request(path, opts);
+  if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+  return r.data;
+}
+
+/* ---------- toasts ---------- */
+function toast(message, kind = "", detail = "") {
+  const box = document.createElement("div");
+  box.className = "toast " + kind;
+  box.innerHTML = `<div>${esc(message)}</div>${detail ? `<pre>${esc(detail)}</pre>` : ""}`;
+  $("#toasts").appendChild(box);
+  setTimeout(() => { box.style.opacity = "0"; box.style.transition = "opacity .3s"; }, kind === "err" ? 8000 : 4000);
+  setTimeout(() => box.remove(), kind === "err" ? 8400 : 4400);
+}
+
+/* ---------- state refresh ---------- */
+async function refresh() {
+  try {
+    S.data = await api("/api/state");
+    renderSummary();
+    renderList();
+    renderTop();
+    if (S.route.view === "updates") {
+      const busy = S.data?.check?.running && $("#detail").dataset.rendered === "updates";
+      if (busy) {
+        const b = $("#u-check");
+        if (b) b.textContent = `Checking ${S.data.check.done}/${S.data.check.total}`;
+      } else {
+        renderUpdates();
+      }
+    }
+  } catch (e) {
+    toast(e.message, "err");
+  }
+}
+
+function schedulePoll() {
+  clearTimeout(S.checkTimer);
+  const running = S.data?.check?.running;
+  S.checkTimer = setTimeout(async () => {
+    await refresh();
+    schedulePoll();
+  }, running ? 1200 : 6000);
+}
+
+function renderTop() {
+  const d = S.data; if (!d) return;
+  $("#scope-pill").textContent = d.multi ? `${d.contexts.length} accounts` : d.scope;
+  $("#podman-ver").textContent = d.version ? d.version.replace("podman version ", "podman ") : "podman missing";
+  const sel = $("#ctx-filter");
+  if (sel && sel.dataset.count !== String((d.contexts || []).length)) {
+    const current = sel.value;
+    sel.innerHTML = `<option value="">All accounts</option>` +
+      (d.contexts || []).map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("");
+    sel.dataset.count = String((d.contexts || []).length);
+    sel.value = current;
+  }
+  if (sel) sel.style.display = (d.contexts || []).length > 1 ? "" : "none";
+
+  const btn = $("#checkbtn");
+  if (d.check?.running) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spin"></span> Checking ${d.check.done}/${d.check.total}`;
+  } else {
+    btn.disabled = false;
+    btn.innerHTML = "Check for updates";
+  }
+  const stamp = d.checked_at ? new Date(d.checked_at) : null;
+  $("#lastcheck").innerHTML = stamp
+    ? `checked <b>${esc(timeAgo(stamp))}</b>`
+    : "not checked yet";
+  const count = d.summary?.updates || 0;
+  const badge = $("#upd-count");
+  badge.textContent = count;
+  badge.className = "count" + (count ? "" : " zero");
+}
+
+function renderSummary() {
+  const s = S.data?.summary || { total: 0, running: 0, updates: 0, failed: 0 };
+  $("#summary").innerHTML = `
+    <div class="stat"><div class="bar"></div><div><div class="num">${s.total}</div><div class="lbl">Units</div></div></div>
+    <div class="stat ok"><div class="bar"></div><div><div class="num">${s.running}</div><div class="lbl">Running</div></div></div>
+    <div class="stat upd"><div class="bar"></div><div><div class="num">${s.updates}</div><div class="lbl">Updates available</div></div></div>
+    <div class="stat bad"><div class="bar"></div><div><div class="num">${s.failed}</div><div class="lbl">Failed</div></div></div>`;
+}
+
+function timeAgo(date) {
+  if (!date || isNaN(date.getTime())) return "";
+  const secs = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  if (secs < 3600) return `${Math.round(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.round(secs / 3600)}h ago`;
+  return `${Math.round(secs / 86400)}d ago`;
+}
+
+/* ---------- list ---------- */
+function renderList() {
+  const d = S.data; if (!d) return;
+  const q = ($("#search").value || "").trim().toLowerCase();
+  const ctxFilter = $("#ctx-filter")?.value || "";
+  const low = (v) => String(v || "").toLowerCase();
+  const units = d.units.filter((u) =>
+    (!ctxFilter || u.context === ctxFilter) &&
+    (!q || low(u.id).includes(q) || low(u.image).includes(q) || low(u.context_label).includes(q)));
+  if (!units.length) {
+    $("#list").innerHTML = `<div class="empty">${d.units.length ? "No units match that filter." : `No quadlet files found.<br><code>${d.dirs.map(esc).join("<br>")}</code>`}</div>`;
+    return;
+  }
+  const order = (d.contexts || []).map((c) => c.id);
+  const sorted = [...units].sort((a, b) =>
+    order.indexOf(a.context) - order.indexOf(b.context) ||
+    String(a.kind).localeCompare(String(b.kind)) ||
+    String(a.name).localeCompare(String(b.name)));
+  let html = "";
+  let lastCtx = null, lastKind = null;
+  for (const u of sorted) {
+    if (u.context !== lastCtx) {
+      html += `<div class="group-label ctx">${esc(u.context_label || u.context || "system")}</div>`;
+      lastCtx = u.context;
+      lastKind = null;
+    }
+    if (u.kind !== lastKind) {
+      html += `<div class="group-label">${esc(u.kind)}</div>`;
+      lastKind = u.kind;
+    }
+    const st = u.status || {};
+    const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
+    const hasUpdate = u.update?.state === "update-available";
+    const selected = S.route.view === "units" && S.route.id === u.id;
+    html += `
+      <div class="row ${selected ? "active" : ""}" data-id="${esc(u.id)}">
+        <span class="dot ${dotClass}"></span>
+        <div class="row-main">
+          <div class="row-name"><span class="nm">${esc(u.name)}</span><span class="badge ${esc(u.kind)}">${esc(u.kind)}</span></div>
+          <div class="row-sub">${esc(u.subtitle || u.image || u.file)}</div>
+        </div>
+        ${hasUpdate ? `<span class="updot" title="Image update available"></span>` : ""}
+      </div>`;
+  }
+  $("#list").innerHTML = html;
+  $("#list").querySelectorAll(".row").forEach((row) => {
+    row.addEventListener("click", () => { location.hash = `#/units/${encodeURIComponent(row.dataset.id)}`; });
+  });
+}
+
+/* ---------- routing ---------- */
+function parseRoute() {
+  const raw = location.hash.replace(/^#\/?/, "");
+  const [view, ...rest] = raw.split("/");
+  const id = rest.length ? decodeURIComponent(rest.join("/")) : null;
+  if (view === "updates") return { view: "updates", id: null };
+  if (view === "new") return { view: "new", id: null };
+  return { view: "units", id };
+}
+
+async function onRoute() {
+  if (S.dirty && !confirm("Discard unsaved changes?")) {
+    history.replaceState(null, "", S.lastHash || "#/");
+    return;
+  }
+  S.dirty = false;
+  S.route = parseRoute();
+  S.lastHash = location.hash || "#/";
+  $("#main").classList.toggle("single", S.route.view !== "units");
+  $("#detail").dataset.rendered = S.route.view;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === S.route.view || (S.route.view === "units" && t.dataset.view === "units")));
+  renderList();
+
+  if (S.route.view === "updates") { renderUpdates(); return; }
+  if (S.route.view === "new") { renderNew(); return; }
+  if (!S.route.id) {
+    const first = S.data?.units?.[0];
+    if (first) { location.replace(`#/units/${encodeURIComponent(first.id)}`); return; }
+    $("#detail").innerHTML = `<div class="empty">Select a unit.</div>`;
+    return;
+  }
+  await loadDetail(S.route.id);
+}
+
+/* ---------- detail ---------- */
+async function loadDetail(id) {
+  $("#detail").innerHTML = `<div class="empty">Loading…</div>`;
+  try {
+    S.detail = await api(`/api/unit/${encodeURIComponent(id)}`);
+    S.tab = S.tab || "overview";
+    renderDetail();
+  } catch (e) {
+    $("#detail").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+
+function detailHeader() {
+  const d = S.detail;
+  const st = d.status || {};
+  const cls = st.ActiveState === "active" ? "active" : st.ActiveState === "failed" ? "failed" : "inactive";
+  const label = st.ActiveState ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}` : "not loaded";
+  const update = d.update?.state === "update-available";
+  return `
+    <div class="detail-head">
+      <div>
+        <div class="detail-title">${esc(d.name)} <span class="badge ${esc(d.kind)}">${esc(d.kind)}</span>
+          <span class="badge ctx">${esc(d.context_label || "system")}</span>
+          <span class="state-chip ${cls}"><span class="dot"></span>${esc(label)}</span>
+        </div>
+        <div class="detail-path">${esc(d.file)} → ${esc(d.unit)}${d.owner && d.owner !== "root" ? ` · owned by ${esc(d.owner)}` : ""}</div>
+      </div>
+      <div class="detail-actions">
+        ${update ? `<button class="btn primary" id="a-update">Update image</button>` : ""}
+        <button class="btn" id="a-restart">Restart</button>
+        <button class="btn" id="a-stop">Stop</button>
+        <button class="btn" id="a-start">Start</button>
+        <button class="btn danger" id="a-delete">Delete</button>
+      </div>
+    </div>
+    <div class="detail-tabs">
+      ${[["overview", "Overview"], ["edit", "Edit"], ["generated", "Generated unit"], ["logs", "Logs"]].map(([k, label]) => `<button class="dt ${S.tab === k ? "active" : ""}" data-tab="${k}">${label}</button>`).join("")}
+    </div>`;
+}
+
+function renderDetail() {
+  const d = S.detail; if (!d) return;
+  const head = detailHeader();
+  let body = "";
+  if (S.tab === "overview") body = viewOverview(d);
+  else if (S.tab === "edit") body = viewEdit(d);
+  else if (S.tab === "generated") body = viewGenerated(d);
+  else if (S.tab === "logs") body = `<div class="empty">Loading logs…</div>`;
+  $("#detail").innerHTML = head + `<div class="detail-body" id="dbody">${body}</div>`;
+  bindDetail();
+  if (S.tab === "logs") loadLogs();
+  if (S.tab === "edit") initEditor();
+}
+
+function viewOverview(d) {
+  const st = d.status || {};
+  const img = d.image_info || {};
+  const upd = d.update || {};
+  const stateText = {
+    "update-available": "update available",
+    "up-to-date": "up to date",
+    "not-pulled": "not pulled locally",
+    "local-image": "locally built image",
+    "pinned": "pinned by digest",
+    "no-image": "no image",
+    "error": "check failed",
+    "unknown": "unknown",
+  }[upd.state] || "not checked";
+  const stateClass = upd.state === "update-available" ? "upd-state available" : upd.state === "up-to-date" ? "upd-state ok" : (upd.state === "error" || upd.state === "unknown") ? "upd-state unknown" : "upd-state muted";
+
+  let notices = "";
+  if (d.context_running === false) notices += `<div class="notice warn">The systemd user manager for <b>${esc(d.context_label)}</b> is not running. Status and start/stop are unavailable until that account logs in or lingering is enabled (<span class="mono">loginctl enable-linger ${esc(d.owner)}</span>). File editing still works.</div>`;
+  if (d.conflict?.length) notices += `<div class="notice err">This file generates the same systemd unit as ${esc(d.conflict.join(", "))}. Only one can run.</div>`;
+  if (d.dropins?.length) notices += `<div class="notice info">${d.dropins.length} drop-in file(s) applied: ${esc(d.dropins.map((x) => x.name).join(", "))}</div>`;
+  if (d.file_error) notices += `<div class="notice err">${esc(d.file_error)}</div>`;
+  if (upd.error && upd.state !== "up-to-date") notices += `<div class="notice warn">${esc(upd.error)}</div>`;
+
+  const sections = (d.sections || []).map((sec) => `
+    <div class="kv">
+      <div class="sec">[${esc(sec.name)}]</div>
+      ${sec.entries.map((e) => `<div class="line"><div class="kk">${esc(e.key)}=</div><div class="vv">${esc(e.value)}</div></div>`).join("")}
+    </div>`).join("");
+
+  return `
+    ${notices}
+    <div class="grid">
+      <div class="card"><div class="k">Image</div><div class="v mono">${esc(d.image_info?.ref || "") || "—"}</div>
+        <div class="sub">${esc(stateText)}${upd.checked_at ? " · checked " + esc(timeAgo(new Date(upd.checked_at))) : ""}</div></div>
+      <div class="card"><div class="k">Update status</div><div class="v"><span class="${stateClass}">${esc(stateText)}</span></div>
+        <div class="sub">${upd.local_digest ? "local " + esc(shortDigest(upd.local_digest)) : ""}${upd.remote ? " → " + esc(shortDigest(upd.remote)) : ""}</div></div>
+      <div class="card"><div class="k">Container</div><div class="v mono">${esc(d.container_name || "—")}</div><div class="sub">${esc(st.SubState || "")}</div></div>
+      <div class="card"><div class="k">Auto-update</div>
+        <div class="v">${d.auto_update ? "registry" : "off"}
+          ${d.kind === "container" ? `<button class="btn small" id="a-auto" style="margin-left:8px">${d.auto_update ? "Disable" : "Enable"}</button>` : ""}
+        </div>
+        <div class="sub">podman-auto-update.timer</div></div>
+      <div class="card"><div class="k">Image size</div><div class="v">${esc(img.size || "—")}</div><div class="sub">${esc(img.os ? img.os + "/" + img.arch : "")}</div></div>
+      <div class="card"><div class="k">Built</div><div class="v mono">${esc((img.created || "").slice(0, 19).replace("T", " ")) || "—"}</div></div>
+      <div class="card"><div class="k">Restarts</div><div class="v">${esc(st.NRestarts ?? "0")}</div><div class="sub">${esc(st.Result || "")}</div></div>
+      <div class="card"><div class="k">Active since</div><div class="v mono">${esc((st.ActiveEnterTimestamp || "").slice(0, 24)) || "—"}</div></div>
+    </div>
+    <div class="section-title">Unit definition</div>
+    ${sections || `<div class="empty">No settings parsed.</div>`}`;
+}
+
+function viewEdit(d) {
+  const backups = (d.backups || []).map((b) => `<option value="${esc(b.stamp)}">${esc(b.stamp)}</option>`).join("");
+  return `
+    <div class="editor-bar">
+      <button class="btn primary" id="e-save">Save</button>
+      <button class="btn" id="e-validate">Validate</button>
+      <label class="check"><input type="checkbox" id="e-restart" checked> Restart after save</label>
+      <button class="btn ghost" id="e-revert">Revert</button>
+      <div class="spacer"></div>
+      ${backups ? `<select class="btn small" id="e-backup" style="height:30px"><option value="">Backups…</option>${backups}</select><button class="btn small" id="e-restore">Restore</button>` : ""}
+    </div>
+    ${d.writable ? "" : `<div class="notice warn">This file is not writable by the manager (vendor or read-only location).</div>`}
+    <div class="editor-wrap">
+      <div class="gutter" id="gutter"></div>
+      <textarea id="editor" spellcheck="false" autocomplete="off" wrap="off">${esc(d.text)}</textarea>
+    </div>
+    <div class="validation" id="validation"></div>`;
+}
+
+function viewGenerated(d) {
+  const g = d.generated || {};
+  if (g.missing) {
+    return `<div class="notice info">No generated unit at <span class="mono">${esc(g.path)}</span> yet. It appears after <span class="mono">systemctl daemon-reload</span> succeeds.</div>`;
+  }
+  return `<div class="section-title">${esc(g.path)}</div><pre class="out">${esc(g.text)}</pre>`;
+}
+
+function bindDetail() {
+  document.querySelectorAll(".dt").forEach((btn) => btn.addEventListener("click", () => {
+    if (S.dirty && !confirm("Discard unsaved changes?")) return;
+    S.dirty = false;
+    S.tab = btn.dataset.tab;
+    renderDetail();
+  }));
+  const on = (id, fn) => { const el = $("#" + id); if (el) el.addEventListener("click", fn); };
+  on("a-start", () => unitAction("start"));
+  on("a-stop", () => unitAction("stop"));
+  on("a-restart", () => unitAction("restart"));
+  on("a-update", () => updateUnit(S.detail.id));
+  on("a-delete", () => deleteUnit(S.detail));
+  on("a-auto", toggleAuto);
+  on("e-save", saveEditor);
+  on("e-validate", validateEditor);
+  on("e-revert", () => { S.dirty = false; S.detail = null; loadDetail(S.route.id); });
+  on("e-restore", restoreBackup);
+}
+
+/* ---------- editor ---------- */
+function initEditor() {
+  const ta = $("#editor");
+  if (!ta) return;
+  const sync = () => {
+    const lines = ta.value.split("\n").length;
+    $("#gutter").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
+    $("#gutter").scrollTop = ta.scrollTop;
+  };
+  sync();
+  ta.addEventListener("input", () => { S.dirty = true; sync(); });
+  ta.addEventListener("scroll", () => { $("#gutter").scrollTop = ta.scrollTop; });
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const s = ta.selectionStart, en = ta.selectionEnd;
+      ta.value = ta.value.slice(0, s) + "  " + ta.value.slice(en);
+      ta.selectionStart = ta.selectionEnd = s + 2;
+      S.dirty = true; sync();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveEditor(); }
+  });
+}
+
+async function validateEditor() {
+  const ta = $("#editor");
+  const box = $("#validation");
+  box.innerHTML = `<div class="vline warning">running checks…</div>`;
+  try {
+    const r = await request("/api/validate", {
+      method: "POST",
+      body: { context: S.detail.context, name: S.detail.file.split("/").pop(), content: ta.value },
+    });
+    box.innerHTML = renderValidation(r.data);
+  } catch (e) {
+    box.innerHTML = `<div class="vline error">${esc(e.message)}</div>`;
+  }
+}
+
+function renderValidation(v) {
+  if (!v) return `<div class="vline error">no response</div>`;
+  let html = "";
+  for (const e of v.errors || []) html += `<div class="vline error">error · ${esc(e)}</div>`;
+  for (const w of v.warnings || []) html += `<div class="vline warning">warning · ${esc(w)}</div>`;
+  if (v.ok) html += `<div class="vline ok">valid${v.generator ? " · accepted by the quadlet generator" : " · local checks only"}</div>`;
+  if (v.generator?.output) html += `<pre class="out" style="margin-top:8px">${esc(v.generator.output)}</pre>`;
+  return html;
+}
+
+async function saveEditor() {
+  const ta = $("#editor");
+  const btn = $("#e-save");
+  btn.disabled = true;
+  try {
+    const r = await request(`/api/unit/${encodeURIComponent(S.detail.id)}`, {
+      method: "PUT",
+      body: { content: ta.value, restart: $("#e-restart")?.checked || false },
+    });
+    if (r.ok && r.data.ok) {
+      S.dirty = false;
+      toast("Saved. systemd reloaded" + (r.data.action ? " and unit restarted." : "."), "ok");
+      await refresh();
+      await loadDetail(S.detail.id);
+    } else {
+      $("#validation").innerHTML = renderValidation(r.data.validation) +
+        (r.data.error ? `<div class="vline error">${esc(r.data.error)}</div>` : "");
+      toast(r.data.error || "File was not saved", "err");
+    }
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function restoreBackup() {
+  const stamp = $("#e-backup")?.value;
+  if (!stamp) return;
+  if (!confirm(`Restore ${S.detail.id} from backup ${stamp}?`)) return;
+  try {
+    await api(`/api/unit/${encodeURIComponent(S.detail.id)}/restore`, { method: "POST", body: { stamp } });
+    toast("Backup restored.", "ok");
+    await loadDetail(S.detail.id);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------- actions ---------- */
+async function toggleAuto() {
+  try {
+    const r = await api(`/api/unit/${encodeURIComponent(S.detail.id)}/auto-update`, {
+      method: "POST", body: { enabled: !S.detail.auto_update },
+    });
+    if (r.ok) toast(`Auto-update ${r.enabled ? "enabled" : "disabled"}.`, "ok");
+    else toast("Not saved", "err", r.error || "");
+    await refresh();
+    await loadDetail(S.detail.id);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function unitAction(verb) {
+  try {
+    const r = await api(`/api/unit/${encodeURIComponent(S.detail.id)}/action`, { method: "POST", body: { action: verb } });
+    toast(`${verb}: ${r.ok ? "done" : r.output}`, r.ok ? "ok" : "err");
+    await refresh();
+    await loadDetail(S.detail.id);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function updateUnit(id) {
+  toast(`Pulling image for ${id}…`);
+  try {
+    const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
+    if (r.ok) toast("Image updated and unit restarted.", "ok");
+    else toast("Update failed", "err", r.output || r.restart || "");
+    await refresh();
+    if (S.detail?.id === id) await loadDetail(id);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function deleteUnit(d) {
+  if (!confirm(`Delete ${d.id}? A backup is kept, and the container is stopped.`)) return;
+  api(`/api/unit/${encodeURIComponent(d.id)}?stop=1`, { method: "DELETE" })
+    .then(async () => {
+      toast("Unit deleted.", "ok");
+      S.detail = null;
+      if (location.hash === "#/" || !location.hash) await onRoute();
+      else location.hash = "#/";
+      await refresh();
+    })
+    .catch((e) => toast(e.message, "err"));
+}
+
+/* ---------- logs ---------- */
+async function loadLogs() {
+  try {
+    const r = await api(`/api/unit/${encodeURIComponent(S.detail.id)}/logs?lines=300`);
+    const body = $("#dbody");
+    if (!body) return;
+    body.innerHTML = `<div class="editor-bar"><button class="btn small" id="l-refresh">Refresh</button><span class="hint">journalctl -u ${esc(r.unit)}</span></div><pre class="out" style="max-height:520px">${esc(r.output || "(no output)")}</pre>`;
+    $("#l-refresh").addEventListener("click", loadLogs);
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------- updates view ---------- */
+function renderUpdates() {
+  const d = S.data; if (!d) return;
+  const rows = d.units.filter((u) => u.kind === "container");
+  const upd = rows.filter((u) => u.update?.state === "update-available");
+  const rest = rows.filter((u) => u.update?.state !== "update-available");
+  const timers = d.timers || {};
+  const timerChips = Object.entries(timers).map(([ctxId, t]) => {
+    const active = t.ActiveState === "active";
+    const note = t.unavailable ? "no user manager" : active ? "auto-update active" : "auto-update off";
+    return `<span class="pill ${active ? "scope" : ""}" title="podman-auto-update.timer">${esc(ctxId)} · ${note}</span>`;
+  }).join("");
+  const dryCtx = (d.contexts || []).map((c) =>
+    `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("");
+
+  const row = (u) => {
+    const up = u.update || {};
+    const st = up.state || "not checked";
+    const cls = st === "update-available" ? "available" : st === "up-to-date" ? "ok" : (st === "error" || st === "unknown") ? "unknown" : "muted";
+    const label = { "update-available": "update available", "up-to-date": "up to date", "not-pulled": "not pulled", "local-image": "local image", "pinned": "pinned", "no-image": "no image", "error": "error", "unknown": "unknown" }[st] || st;
+    const img = u.image || "";
+    const [name, tag] = img.includes(":") && !img.includes("@") ? [img.slice(0, img.lastIndexOf(":")), img.slice(img.lastIndexOf(":") + 1)] : [img, ""];
+    return `<tr>
+      <td><span class="badge ctx">${esc(u.context_label || "system")}</span></td>
+      <td><div style="font-weight:600">${esc(u.name)}</div><div class="mono" style="color:var(--dim)">${esc(String(u.id).split(":").pop())}</div></td>
+      <td class="mono"><span class="tag">${esc(name)}</span>${tag ? `<span class="digest">:${esc(tag)}</span>` : ""}
+        ${up.error ? `<div style="color:var(--dim);font-size:11px">${esc(up.error)}</div>` : ""}</td>
+      <td class="mono digest">${esc(shortDigest(up.local_digest || (up.local || [])[0]) || "—")}</td>
+      <td class="mono digest">${esc(shortDigest(up.remote) || "—")}</td>
+      <td><span class="upd-state ${cls}">${esc(label)}</span></td>
+      <td style="text-align:right">${st === "update-available" ? `<button class="btn small primary" data-upd="${esc(u.id)}">Update</button>` : ""}</td>
+    </tr>`;
+  };
+
+  $("#detail").innerHTML = `
+    <div class="updates-head">
+      <h2>Image updates</h2>
+      <span class="pill">${upd.length} available</span>
+      <div class="spacer"></div>
+      <button class="btn primary" id="u-all" ${upd.length ? "" : "disabled"}>Update all</button>
+      <button class="btn" id="u-check">${d.check?.running ? `Checking ${d.check.done}/${d.check.total}` : "Check now"}</button>
+    </div>
+    <div class="detail-body" style="padding-top:10px">
+      ${upd.length ? "" : `<div class="notice info">No updates found. Images are compared against the registry by digest, not by tag.</div>`}
+      <table class="upd">
+        <thead><tr><th>Account</th><th>Unit</th><th>Image</th><th>Installed</th><th>Registry</th><th>Status</th><th></th></tr></thead>
+        <tbody>${upd.map(row).join("")}${upd.length && rest.length ? `<tr><td colspan="7" style="padding:8px 12px;color:var(--dim);font-size:11px">UP TO DATE</td></tr>` : ""}${rest.map(row).join("")}</tbody>
+      </table>
+    </div>
+    <div class="timer-box">
+      ${timerChips || `<span class="t">No systemd manager available.</span>`}
+      <div class="spacer"></div>
+      <select id="u-dry-ctx" class="btn small" style="height:26px">${dryCtx}</select>
+      <button class="btn small" id="u-dry">auto-update --dry-run</button>
+    </div>
+    <div id="dryrun"></div>`;
+
+  document.querySelectorAll("[data-upd]").forEach((btn) => btn.addEventListener("click", () => updateUnit(btn.dataset.upd)));
+  $("#detail").dataset.rendered = "updates";
+  $("#u-check")?.addEventListener("click", checkNow);
+  $("#u-dry")?.addEventListener("click", async () => {
+    try {
+      const ctx = $("#u-dry-ctx")?.value || "system";
+      const r = await api(`/api/auto-update?context=${encodeURIComponent(ctx)}`);
+      $("#dryrun").innerHTML = `<div style="padding:0 18px 16px"><pre class="out">${esc(r.output || "(no output)")}</pre></div>`;
+    } catch (e) { toast(e.message, "err"); }
+  });
+  $("#u-all")?.addEventListener("click", async () => {
+    if (!confirm(`Pull new images and restart ${upd.length} unit(s)?`)) return;
+    const btn = $("#u-all"); btn.disabled = true;
+    for (let i = 0; i < upd.length; i++) {
+      btn.textContent = `Updating ${i + 1}/${upd.length}…`;
+      try { await api(`/api/unit/${encodeURIComponent(upd[i].id)}/update`, { method: "POST", body: {} }); }
+      catch (e) { toast(`${upd[i].id}: ${e.message}`, "err"); }
+    }
+    toast("Update run finished.", "ok");
+    await refresh();
+  });
+}
+
+async function checkNow() {
+  try { await api("/api/check", { method: "POST", body: {} }); await refresh(); schedulePoll(); }
+  catch (e) { toast(e.message, "err"); }
+}
+
+/* ---------- new unit ---------- */
+const KINDS = ["container", "kube", "pod", "network", "volume", "build", "image", "socket"];
+async function renderNew() {
+  $("#detail").innerHTML = `
+    <div class="detail-head"><div><div class="detail-title">New quadlet unit</div>
+      <div class="detail-path">Writes to the first writable quadlet directory</div></div></div>
+    <div class="detail-body" style="max-width:760px">
+      <div class="row-flex">
+        <div class="form-row"><label>Account</label>
+          <select id="n-ctx">${(S.data?.contexts || []).filter((c) => (c.writable_dirs || []).length).map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") || `<option value="system">system</option>`}</select>
+          <div class="hint">Where the file is written</div></div>
+        <div class="form-row"><label>Name</label><input id="n-name" placeholder="myapp" autocomplete="off">
+          <div class="hint">File becomes &lt;name&gt;.&lt;kind&gt;</div></div>
+        <div class="form-row"><label>Kind</label><select id="n-kind">${KINDS.map((k) => `<option>${k}</option>`).join("")}</select></div>
+      </div>
+      <div class="form-row"><label>Template</label>
+        <select id="n-tpl">
+          <option value="container-nginx">nginx (container, published port, volume)</option>
+          <option value="container-postgres">postgres (container, health check)</option>
+          <option value="container-redis">redis (container)</option>
+          <option value="container-blank">blank container</option>
+          <option value="volume">volume</option>
+          <option value="network">network</option>
+          <option value="kube">kube</option>
+        </select>
+      </div>
+      <div class="form-row"><label>Content</label>
+        <div class="editor-wrap" style="height:360px"><div class="gutter" id="gutter"></div>
+        <textarea id="editor" spellcheck="false" wrap="off"></textarea></div>
+      </div>
+      <div class="editor-bar"><button class="btn primary" id="n-create">Create unit</button>
+        <button class="btn ghost" id="n-cancel">Cancel</button><div class="spacer"></div>
+        <span class="hint">Validated before writing</span></div>
+      <div class="validation" id="validation"></div>
+    </div>`;
+  const kind = $("#n-kind"), tpl = $("#n-tpl"), name = $("#n-name"), ta = $("#editor");
+  const ctxSelect = $("#n-ctx");
+  let newDirty = false;
+  const fill = async () => {
+    const nm = name.value.trim() || "example";
+    try {
+      const r = await api(`/api/template?template=${encodeURIComponent(tpl.value)}&name=${encodeURIComponent(nm)}`);
+      ta.value = r.text;
+    } catch { ta.value = ""; }
+    newDirty = false;
+    S.dirty = false;
+    syncGutter();
+  };
+  const syncGutter = () => {
+    const lines = ta.value.split("\n").length;
+    $("#gutter").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
+    $("#gutter").scrollTop = ta.scrollTop;
+  };
+  ta.addEventListener("input", () => { newDirty = true; S.dirty = true; syncGutter(); });
+  ta.addEventListener("scroll", () => { $("#gutter").scrollTop = ta.scrollTop; });
+  name.addEventListener("input", () => { if (!newDirty) fill(); });
+  tpl.addEventListener("change", fill);
+  kind.addEventListener("change", () => {
+    const map = { container: "container-blank", kube: "kube", volume: "volume", network: "network" };
+    if (map[kind.value]) { tpl.value = map[kind.value]; fill(); }
+  });
+  await fill();
+  $("#n-cancel").addEventListener("click", () => { location.hash = "#/"; });
+  $("#n-create").addEventListener("click", async () => {
+    const body = { context: ctxSelect?.value || "system", name: name.value.trim(), kind: kind.value, content: ta.value };
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(body.name)) { toast("Use letters, digits, dot, dash or underscore.", "err"); return; }
+    const r = await request("/api/units", { method: "POST", body });
+    if (r.ok && r.data.ok) {
+      toast("Unit created.", "ok");
+      await refresh();
+      S.dirty = false;
+      const newId = r.data.id || `${body.name}.${body.kind}`;
+      location.hash = `#/units/${encodeURIComponent(newId)}`;
+    } else {
+      $("#validation").innerHTML = renderValidation(r.data.validation);
+      toast(r.data.error || "Not created", "err");
+    }
+  });
+}
+
+/* ---------- boot ---------- */
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => { location.hash = `#/${t.dataset.view}`; }));
+$("#checkbtn").addEventListener("click", checkNow);
+$("#newbtn").addEventListener("click", () => { location.hash = "#/new"; });
+$("#search").addEventListener("input", renderList);
+$("#ctx-filter").addEventListener("change", renderList);
+window.addEventListener("hashchange", onRoute);
+
+(async function boot() {
+  await refresh();
+  await onRoute();
+  schedulePoll();
+})();
+</script>
+</body>
+</html>

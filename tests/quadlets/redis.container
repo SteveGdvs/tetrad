@@ -1,0 +1,16 @@
+[Unit]
+Description=Redis
+
+[Container]
+Image=docker.io/library/redis:7
+ContainerName=redis
+AutoUpdate=registry
+PublishPort=127.0.0.1:6379:6379
+Volume=redis-data:/data:Z
+Exec=redis-server --appendonly yes
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

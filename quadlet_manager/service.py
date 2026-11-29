@@ -1,0 +1,694 @@
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import os
+import re
+import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import quadlets
+from .config import Config, UNIT_SUFFIX
+from .registry import RegistryClient, RegistryError, auth_file_candidates, load_auth_file, parse_image_ref
+from .system import Podman, Runner, Systemd, image_info
+
+log = logging.getLogger("quadlet-manager")
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+CACHE_VERSION = 1
+
+
+def now_iso() -> str:
+    from datetime import datetime
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def serialized(method):
+    """Run file-changing operations one at a time so daemon-reload calls do not
+    interleave when two browser tabs are open."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self.write_lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
+def short_digest(digest: str | None) -> str:
+    if not digest:
+        return ""
+    value = digest.split(":", 1)[-1]
+    return value[:12]
+
+
+class ServiceError(Exception):
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class Service:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        env = config.run_env()
+        self.podman = Podman(Runner(config.podman, env))
+        self.systemd = Systemd(Runner(config.systemctl, env))
+        self.journald = Runner(config.journalctl_argv(), env)
+        auth: dict[str, tuple[str, str]] = {}
+        for path in auth_file_candidates(config):
+            auth.update(load_auth_file(path))
+        self.registry = RegistryClient(auth=auth, insecure=config.insecure_registries)
+
+        self.lock = threading.RLock()
+        self.write_lock = threading.RLock()
+        self.updates: dict[str, dict] = {}
+        self.update_checked_at: str = ""
+        self.check_status: dict = {"running": False, "done": 0, "total": 0, "started": "", "finished": ""}
+        self._check_thread: threading.Thread | None = None
+        self._ps_cache: tuple[float, dict] = (0.0, {})
+        self._load_cache()
+
+    # -- discovery ----------------------------------------------------------
+
+    def units(self) -> list[quadlets.UnitFile]:
+        return quadlets.discover(self.config)
+
+    def find(self, ident: str) -> quadlets.UnitFile:
+        if not NAME_RE.match(ident):
+            raise ServiceError("invalid unit name", 400)
+        units = self.units()
+        for uf in units:
+            if uf.path.name == ident:
+                return uf
+        matches = [uf for uf in units if uf.name == ident]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ServiceError(f"{ident} matches several files; use the full filename", 409)
+        raise ServiceError(f"unit {ident} not found", 404)
+
+    def _containers(self) -> dict[str, dict]:
+        stamp, cached = self._ps_cache
+        if time.time() - stamp < 3:
+            return cached
+        data = self.podman.ps()
+        self._ps_cache = (time.time(), data)
+        return data
+
+    def _container_for(self, uf: quadlets.UnitFile, containers: dict[str, dict]) -> dict | None:
+        expected = f"{uf.unit}"
+        for item in containers.values():
+            labels = item.get("Labels") or {}
+            if isinstance(labels, dict) and labels.get("PODMAN_SYSTEMD_UNIT") == expected:
+                return item
+        return containers.get(uf.name)
+
+    # -- update cache -------------------------------------------------------
+
+    def _load_cache(self) -> None:
+        path = self.config.cache_file
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if data.get("version") != CACHE_VERSION:
+            return
+        self.updates = data.get("units") or {}
+        self.update_checked_at = data.get("checked_at") or ""
+
+    def _save_cache(self) -> None:
+        payload = {
+            "version": CACHE_VERSION,
+            "checked_at": self.update_checked_at,
+            "units": self.updates,
+        }
+        try:
+            self.config.state_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.config.cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+            os.replace(tmp, self.config.cache_file)
+        except OSError as exc:
+            log.warning("cannot write update cache: %s", exc)
+
+    @property
+    def cache_age(self) -> int | None:
+        if not self.update_checked_at:
+            return None
+        try:
+            stamp = time.mktime(time.strptime(self.update_checked_at, "%Y-%m-%dT%H:%M:%S%z"))
+        except ValueError:
+            return None
+        return max(0, int(time.time() - stamp))
+
+    def check_updates_async(self, force: bool = True) -> dict:
+        with self.lock:
+            if self.check_status.get("running"):
+                return dict(self.check_status)
+            if not force and self.cache_age is not None and self.cache_age < self.config.check_ttl:
+                return {"running": False, "skipped": True, "done": 0, "total": 0}
+            units = [u for u in self.units() if u.kind == "container" and not u.shadowed_by]
+            self.check_status = {
+                "running": True, "done": 0, "total": len(units), "started": now_iso(), "finished": "",
+            }
+            thread = threading.Thread(target=self._run_check, args=(units,), daemon=True)
+            self._check_thread = thread
+            thread.start()
+            return dict(self.check_status)
+
+    def check_now(self) -> dict:
+        units = [u for u in self.units() if u.kind == "container"]
+        with self.lock:
+            self.check_status = {
+                "running": True, "done": 0, "total": len(units),
+                "started": now_iso(), "finished": "",
+            }
+        self._run_check(units)
+        return self.updates
+
+    def _run_check(self, units: list[quadlets.UnitFile]) -> None:
+        results: dict[str, dict] = {}
+        done = 0
+
+        def work(uf: quadlets.UnitFile) -> tuple[str, dict]:
+            return uf.path.name, self._check_one(uf)
+
+        try:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for name, result in pool.map(work, units):
+                    results[name] = result
+                    done += 1
+                    with self.lock:
+                        self.check_status["done"] = done
+        except Exception as exc:  # pragma: no cover - defensive
+            log.exception("update check failed")
+            with self.lock:
+                self.check_status["running"] = False
+                self.check_status["error"] = str(exc)
+            return
+
+        with self.lock:
+            self.updates = results
+            self.update_checked_at = now_iso()
+            self.check_status.update({"running": False, "done": done, "finished": now_iso()})
+            self._save_cache()
+
+    def _check_one(self, uf: quadlets.UnitFile) -> dict:
+        image = uf.value("Image", "Container") or ""
+        base = {
+            "state": "unknown",
+            "image": image,
+            "local": [],
+            "remote": "",
+            "platform": "",
+            "checked_at": now_iso(),
+            "error": "",
+        }
+        if not image:
+            base["state"] = "no-image"
+            base["error"] = "no Image= set"
+            return base
+        if image.startswith("sha256:") or re.fullmatch(r"[0-9a-f]{12,64}", image):
+            base["state"] = "local-image"
+            base["error"] = "image referenced by ID"
+            return base
+
+        try:
+            ref = parse_image_ref(image)
+        except ValueError as exc:
+            base["state"] = "error"
+            base["error"] = str(exc)
+            return base
+
+        if ref.registry == "localhost" or ref.registry.startswith("localhost:"):
+            base["state"] = "local-image"
+            base["error"] = "locally built image"
+            return base
+        if ref.pinned:
+            base["state"] = "pinned"
+            base["error"] = "image is pinned by digest"
+            return base
+
+        local = image_info(self.podman, image)
+        if not local.found and str(ref) != image:
+            local = image_info(self.podman, str(ref))
+        base["local"] = sorted(local.digests)
+        base["local_digest"] = local.digest
+        base["arch"] = local.arch
+        base["os"] = local.os
+        base["created"] = local.created
+        base["size"] = local.size
+        if not local.found:
+            base["state"] = "not-pulled"
+            base["error"] = "image not present locally"
+            return base
+
+        try:
+            manifest = self.registry.manifest(ref)
+        except RegistryError as exc:
+            base["state"] = "error"
+            base["error"] = str(exc)
+            return base
+
+        base["remote"] = manifest.digest
+        if manifest.digest in local.digests:
+            base["state"] = "up-to-date"
+            return base
+
+        platform_digest = manifest.platform_digest(
+            local.arch or "amd64", local.os or "linux", local.variant
+        )
+        if platform_digest:
+            base["platform"] = platform_digest
+            base["state"] = "up-to-date" if platform_digest in local.digests else "update-available"
+        elif manifest.is_index:
+            base["state"] = "unknown"
+            base["error"] = f"no {local.os}/{local.arch} image in remote index"
+        else:
+            base["state"] = "update-available"
+        return base
+
+    # -- payloads -----------------------------------------------------------
+
+    def items(self) -> list[dict]:
+        units = self.units()
+        unit_names = [u.unit for u in units if not u.shadowed_by]
+        statuses = (
+            self.systemd.show(unit_names)
+            if unit_names and self.config.manager_running
+            else {}
+        )
+        containers = self._containers()
+
+        items = []
+        for uf in units:
+            if uf.shadowed_by:
+                continue
+            status = statuses.get(uf.unit, {})
+            container = self._container_for(uf, containers)
+            update = self.updates.get(uf.path.name)
+            image = uf.value("Image", "Container") or ""
+            subtitle = image
+            if not subtitle:
+                key = {
+                    "network": "NetworkName", "volume": "VolumeName", "pod": "PodName",
+                    "kube": "Yaml", "build": "ImageTag", "image": "ImageTag",
+                    "socket": "ListenStream",
+                }.get(uf.kind)
+                if key:
+                    subtitle = uf.value(key) or ""
+                subtitle = subtitle or uf.path.name
+            item = {
+                "id": uf.path.name,
+                "name": uf.name,
+                "kind": uf.kind,
+                "file": str(uf.path),
+                "unit": uf.unit,
+                "writable": self.config.writable(uf.path),
+                "description": uf.value("Description", "Unit") or "",
+                "image": image,
+                "subtitle": subtitle,
+                "image_pinned": "@sha256:" in image,
+                "auto_update": (uf.value("AutoUpdate", "Container") or "").lower() == "registry",
+                "container_name": uf.value("ContainerName", "Container") or f"systemd-{uf.name}",
+                "dropins": [p.name for p in uf.dropins],
+                "conflict": uf.conflict,
+                "file_error": uf.error,
+                "status": {
+                    "load": status.get("LoadState", ""),
+                    "active": status.get("ActiveState", ""),
+                    "sub": status.get("SubState", ""),
+                    "result": status.get("Result", ""),
+                    "restarts": status.get("NRestarts", ""),
+                    "since": status.get("ActiveEnterTimestamp", ""),
+                },
+                "container": None,
+                "update": update,
+            }
+            if container:
+                item["container"] = {
+                    "id": (container.get("Id") or "")[:12],
+                    "status": container.get("Status", ""),
+                    "state": container.get("State", ""),
+                    "ports": _ports_text(container.get("Ports")),
+                }
+            items.append(item)
+        return items
+
+    @staticmethod
+    def summarise(items: list[dict]) -> dict:
+        summary = {"total": 0, "running": 0, "failed": 0, "updates": 0, "unknown": 0}
+        for item in items:
+            status = item.get("status") or {}
+            update = item.get("update") or {}
+            summary["total"] += 1
+            if status.get("active") == "active":
+                summary["running"] += 1
+            if status.get("active") == "failed" or status.get("result") == "failed":
+                summary["failed"] += 1
+            if update.get("state") == "update-available":
+                summary["updates"] += 1
+            elif update.get("state") in ("unknown", "error"):
+                summary["unknown"] += 1
+        return summary
+
+    def state_payload(self) -> dict:
+        items = self.items()
+        return {
+            "scope": self.config.scope,
+            "version": self.podman.version(),
+            "checked_at": self.update_checked_at,
+            "cache_age": self.cache_age,
+            "check": dict(self.check_status),
+            "summary": self.summarise(items),
+            "units": items,
+            "timer": self.systemd.timer(),
+            "dirs": [str(p) for p in self.config.quadlet_dirs],
+            "writable_dirs": [str(p) for p in self.config.writable_quadlet_dirs()],
+        }
+
+    def unit_detail(self, name: str) -> dict:
+        uf = self.find(name)
+        status = (
+            self.systemd.show([uf.unit]).get(uf.unit, {})
+            if self.config.manager_running
+            else {}
+        )
+        local = None
+        image = uf.value("Image", "Container")
+        if image:
+            info = image_info(self.podman, image)
+            local = {
+                "ref": image,
+                "digest": info.digest,
+                "digests": sorted(info.digests),
+                "arch": info.arch,
+                "os": info.os,
+                "variant": info.variant,
+                "created": info.created,
+                "size": info.size_text,
+                "found": info.found,
+            }
+        return {
+            "id": uf.path.name,
+            "name": uf.name,
+            "kind": uf.kind,
+            "file": str(uf.path),
+            "unit": uf.unit,
+            "text": uf.text,
+            "image": image or "",
+            "auto_update": (uf.value("AutoUpdate", "Container") or "").lower() == "registry",
+            "container_name": uf.value("ContainerName", "Container") or f"systemd-{uf.name}",
+            "writable": self.config.writable(uf.path),
+            "dropins": [{"name": p.name, "text": _read(p)} for p in uf.dropins],
+            "generated": self.generated_unit(uf.unit),
+            "status": status,
+            "image_info": local,
+            "update": self.updates.get(uf.path.name),
+            "backups": quadlets.backups_for(self.config, uf.filename),
+            "sections": _sections(uf),
+        }
+
+    def generated_unit(self, unit: str) -> dict:
+        if self.config.runtime_dir is not None:
+            path = Path(self.config.runtime_dir) / "systemd/generator" / unit
+        elif self.config.scope == "system":
+            path = Path("/run/systemd/generator") / unit
+        else:
+            runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{getattr(os, 'getuid', lambda: 0)()}"
+            path = Path(runtime) / "systemd/generator" / unit
+        if path.is_file():
+            return {"path": str(path), "text": _read(path)}
+        return {"path": str(path), "text": "", "missing": True}
+
+    # -- edits --------------------------------------------------------------
+
+    def validate(self, name: str, content: str) -> dict:
+        kind = name.rsplit(".", 1)[-1] if "." in name else "container"
+        issues = quadlets.lint(content, kind)
+        generator = quadlets.validate_with_generator(self.config, content, name)
+        errors = [m for sev, m in issues if sev == "error"]
+        warnings = [m for sev, m in issues if sev == "warning"]
+
+        generator_failed = bool(generator and not generator["ok"])
+        # A generator that cannot run in isolation (wrong permissions, missing
+        # runtime directories) should not make every save impossible. Only a
+        # rejection that names this file blocks the save.
+        blocks = generator_failed and name in (generator or {}).get("output", "")
+        if blocks:
+            errors.append("quadlet generator rejected the file")
+        elif generator_failed:
+            first = (generator.get("output") or "").strip().splitlines()
+            warnings.append(
+                "the quadlet generator could not validate this file in isolation"
+                + (f": {first[0]}" if first else "")
+            )
+        return {"ok": not errors, "errors": errors, "warnings": warnings, "generator": generator}
+
+    @serialized
+    def save_unit(self, name: str, content: str, restart: bool = False) -> dict:
+        uf = self.find(name)
+        if not self.config.writable(uf.path):
+            raise ServiceError(f"{uf.path} is not writable", 403)
+        result = self.validate(uf.filename, content)
+        if not result["ok"]:
+            return {"ok": False, "validation": result}
+
+        before = self.systemd.show([uf.unit]).get(uf.unit, {})
+        backup = quadlets.backup(self.config, uf.path)
+        _atomic_write(uf.path, content, self.config.uid, self.config.gid)
+        reload_result = self.systemd.daemon_reload()
+        after = self.systemd.show([uf.unit]).get(uf.unit, {})
+
+        broken = after.get("LoadState") in ("not-found", "bad-setting", "error", "masked")
+        if broken and before.get("LoadState") not in ("not-found", "bad-setting", "error", "masked"):
+            if backup:
+                shutil.copy2(backup, uf.path)
+                self.systemd.daemon_reload()
+            return {
+                "ok": False,
+                "rolled_back": True,
+                "validation": result,
+                "reload": {"ok": reload_result.ok, "output": reload_result.message},
+                "error": f"systemd rejected the unit after saving ({after.get('LoadState')}); previous file restored",
+            }
+
+        action = None
+        if restart:
+            res = self.systemd.action(uf.unit, "restart")
+            action = {"ok": res.ok, "output": res.message}
+            after = self.systemd.show([uf.unit]).get(uf.unit, {})
+
+        return {
+            "ok": True,
+            "validation": result,
+            "backup": str(backup) if backup else "",
+            "reload": {"ok": reload_result.ok, "output": reload_result.message},
+            "action": action,
+            "status": after,
+        }
+
+    @serialized
+    def create_unit(self, name: str, kind: str, content: str) -> dict:
+        if not NAME_RE.match(name):
+            raise ServiceError("invalid unit name")
+        if kind not in UNIT_SUFFIX:
+            raise ServiceError(f"unknown quadlet kind {kind}")
+        target_dirs = self.config.writable_quadlet_dirs()
+        if not target_dirs:
+            raise ServiceError("no writable quadlet directory", 403)
+        path = target_dirs[0] / f"{name}.{kind}"
+        if path.exists():
+            raise ServiceError(f"{path} already exists", 409)
+        content = content or quadlets.template(kind, name)
+        result = self.validate(path.name, content)
+        if not result["ok"]:
+            return {"ok": False, "validation": result}
+        created_parent = not path.parent.exists()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if created_parent:
+            _chown(path.parent, self.config.uid, self.config.gid)
+        _atomic_write(path, content, self.config.uid, self.config.gid)
+        reload_result = self.systemd.daemon_reload()
+        return {
+            "ok": True,
+            "file": str(path),
+            "validation": result,
+            "reload": {"ok": reload_result.ok, "output": reload_result.message},
+        }
+
+    @serialized
+    def delete_unit(self, name: str, stop: bool = True) -> dict:
+        uf = self.find(name)
+        if not self.config.writable(uf.path):
+            raise ServiceError(f"{uf.path} is not writable", 403)
+        backup = quadlets.backup(self.config, uf.path)
+        stopped = None
+        if stop:
+            res = self.systemd.action(uf.unit, "stop")
+            stopped = {"ok": res.ok, "output": res.message}
+        uf.path.unlink()
+        reload_result = self.systemd.daemon_reload()
+        return {
+            "ok": True,
+            "backup": str(backup) if backup else "",
+            "stopped": stopped,
+            "reload": {"ok": reload_result.ok, "output": reload_result.message},
+        }
+
+    @serialized
+    def set_auto_update(self, name: str, enabled: bool) -> dict:
+        uf = self.find(name)
+        if uf.kind != "container":
+            raise ServiceError("AutoUpdate only applies to .container units")
+        if not self.config.writable(uf.path):
+            raise ServiceError(f"{uf.path} is not writable", 403)
+        content = quadlets.set_key(
+            uf.text, "Container", "AutoUpdate", "registry" if enabled else None
+        )
+        if content == uf.text:
+            return {"ok": True, "enabled": enabled, "unchanged": True}
+        status = self.systemd.show([uf.unit]).get(uf.unit, {})
+        result = self.save_unit(name, content, restart=status.get("ActiveState") == "active")
+        result["enabled"] = enabled
+        return result
+
+    def unit_action(self, name: str, action: str) -> dict:
+        if action not in ("start", "stop", "restart"):
+            raise ServiceError("unsupported action")
+        uf = self.find(name)
+        res = self.systemd.action(uf.unit, action)
+        status = self.systemd.show([uf.unit]).get(uf.unit, {})
+        return {"ok": res.ok, "output": res.message, "status": status}
+
+    def logs(self, name: str, lines: int = 200) -> dict:
+        uf = self.find(name)
+        lines = max(10, min(int(lines), 5000))
+        res = self.journald.run(
+            ["-u", uf.unit, "-n", str(lines), "--no-pager", "-o", "short-iso"],
+            timeout=30,
+        )
+        return {"ok": res.ok, "output": res.out or res.err, "unit": uf.unit}
+
+    @serialized
+    def apply_update(self, name: str) -> dict:
+        uf = self.find(name)
+        if uf.kind != "container":
+            raise ServiceError("only .container units have images to update")
+        image = uf.value("Image", "Container")
+        if not image:
+            raise ServiceError("unit has no Image=")
+        if "@sha256:" in image:
+            raise ServiceError("image is pinned by digest; edit the unit instead")
+        if image.startswith("localhost/") or image.startswith("localhost:"):
+            raise ServiceError("image is built locally; pull it outside the manager")
+        pull = self.podman.pull(image)
+        if not pull.ok:
+            return {"ok": False, "stage": "pull", "output": pull.message}
+        restart = self.systemd.action(uf.unit, "restart")
+        entry = self._check_one(uf)
+        with self.lock:
+            self.updates[uf.path.name] = entry
+            self._save_cache()
+        return {
+            "ok": restart.ok,
+            "stage": "restart",
+            "pull": pull.out[-4000:],
+            "restart": restart.message,
+            "update": entry,
+        }
+
+    def auto_update_dry_run(self) -> dict:
+        res = self.podman.auto_update_dry_run()
+        return {"ok": res.ok, "output": res.out or res.err}
+
+    def backups(self, name: str) -> dict:
+        uf = self.find(name)
+        return {"backups": quadlets.backups_for(self.config, uf.filename)}
+
+    @serialized
+    def restore_backup(self, name: str, stamp: str) -> dict:
+        uf = self.find(name)
+        if not NAME_RE.match(stamp.replace("-", "")):
+            raise ServiceError("invalid backup id")
+        path = self.config.backup_dir / stamp / uf.filename
+        if not path.is_file():
+            raise ServiceError("backup not found", 404)
+        if not self.config.writable(uf.path):
+            raise ServiceError("unit file is not writable", 403)
+        quadlets.backup(self.config, uf.path)
+        shutil.copy2(path, uf.path)
+        reload_result = self.systemd.daemon_reload()
+        return {"ok": reload_result.ok, "output": reload_result.message}
+
+
+# -- helpers ----------------------------------------------------------------
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _atomic_write(path: Path, content: str, uid: int | None = None,
+                  gid: int | None = None) -> None:
+    mode = 0o644
+    try:
+        stat = path.stat()
+        mode = stat.st_mode & 0o777
+        if uid is None:
+            uid, gid = stat.st_uid, stat.st_gid
+    except OSError:
+        pass
+    tmp = path.with_name(path.name + ".qm-tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.chmod(tmp, mode)
+    _chown(tmp, uid, gid)
+    os.replace(tmp, path)
+
+
+def _chown(path: Path, uid: int | None, gid: int | None) -> None:
+    """Keep files owned by the account they belong to when running as root."""
+    if uid is None or not hasattr(os, "chown") or getattr(os, "geteuid", lambda: 1)() != 0:
+        return
+    try:
+        os.chown(path, uid, gid if gid is not None else -1)
+    except OSError as exc:
+        log.warning("cannot change owner of %s: %s", path, exc)
+
+
+def _ports_text(ports) -> str:
+    if not ports:
+        return ""
+    if isinstance(ports, str):
+        return ports
+    out = []
+    for item in ports:
+        if not isinstance(item, dict):
+            continue
+        host = item.get("host_port") or item.get("HostPort")
+        container = item.get("container_port") or item.get("ContainerPort")
+        proto = item.get("protocol") or item.get("Protocol") or "tcp"
+        host_ip = item.get("host_ip") or item.get("HostIp") or ""
+        if host and container:
+            prefix = f"{host_ip}:" if host_ip and host_ip not in ("0.0.0.0", "::") else ""
+            out.append(f"{prefix}{host}->{container}/{proto}")
+        elif container:
+            out.append(f"{container}/{proto}")
+    return ", ".join(out)
+
+
+def _sections(uf: quadlets.UnitFile) -> list[dict]:
+    order: list[str] = []
+    grouped: dict[str, list[dict]] = {}
+    for entry in uf.entries:
+        name = entry.section or ""
+        if name not in grouped:
+            grouped[name] = []
+            order.append(name)
+        grouped[name].append({"key": entry.key, "value": entry.value, "line": entry.line})
+    return [{"name": name, "entries": grouped[name]} for name in order]

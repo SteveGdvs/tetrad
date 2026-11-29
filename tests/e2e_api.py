@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""End-to-end API checks against a running Quadlet Manager instance.
+
+    python tests/e2e_api.py http://127.0.0.1:8765
+
+Assumes the fake podman/systemctl environment from tests/demo_server.py.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
+FAILED = 0
+
+
+def call(method: str, path: str, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, method=method)
+    if data:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as res:
+            return res.status, json.loads(res.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    global FAILED
+    if condition:
+        print(f"  PASS  {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def main() -> int:
+    print("state")
+    status, state = call("GET", "/api/state")
+    check("GET /api/state returns 200", status == 200, str(status))
+    check("ten units discovered", state.get("summary", {}).get("total") == 10, str(state.get("summary")))
+    check("podman version reported", "podman" in (state.get("version") or ""), state.get("version", ""))
+
+    print("detail")
+    status, detail = call("GET", "/api/unit/nginx.container")
+    check("detail returns 200", status == 200, str(status))
+    check("unit file is writable", detail.get("writable") is True, str(detail.get("writable")))
+    original = detail.get("text", "")
+    check("unit text parsed", "Image=docker.io/library/nginx:1.27" in original)
+
+    print("validation")
+    status, bad = call("POST", "/api/validate", {"name": "broken.container", "content": "[Container]\nAutoUpdate=registry\n"})
+    check("missing Image= is rejected", bad.get("ok") is False, json.dumps(bad)[:200])
+    status, good = call("POST", "/api/validate", {"name": "nginx.container", "content": original})
+    check("original file validates", good.get("ok") is True, json.dumps(good)[:300])
+
+    print("save and restore")
+    edited = original.replace("Description=NGINX reverse proxy", "Description=NGINX reverse proxy (edited)")
+    status, saved = call("PUT", "/api/unit/nginx.container", {"content": edited, "restart": True})
+    check("save returns ok", status == 200 and saved.get("ok") is True, json.dumps(saved)[:300])
+    check("backup was taken", bool(saved.get("backup")), str(saved.get("backup")))
+    status, detail = call("GET", "/api/unit/nginx.container")
+    check("new content is on disk", "edited" in detail.get("text", ""))
+    check("backup listed", len(detail.get("backups") or []) >= 1)
+
+    if detail.get("backups"):
+        stamp = detail["backups"][0]["stamp"]
+        status, restored = call("POST", "/api/unit/nginx.container/restore", {"stamp": stamp})
+        check("restore returns ok", status == 200 and restored.get("ok") is True, json.dumps(restored)[:200])
+        status, detail = call("GET", "/api/unit/nginx.container")
+        check("content restored", detail.get("text") == original)
+
+    print("auto-update toggle")
+    status, detail = call("GET", "/api/unit/grafana.container")
+    check("grafana starts without auto-update", detail.get("auto_update") is False)
+    status, toggled = call("POST", "/api/unit/grafana.container/auto-update", {"enabled": True})
+    check("toggle returns ok", status == 200 and toggled.get("ok") is True, json.dumps(toggled)[:300])
+    status, detail = call("GET", "/api/unit/grafana.container")
+    check("AutoUpdate=registry written", "AutoUpdate=registry" in detail.get("text", ""))
+    call("POST", "/api/unit/grafana.container/auto-update", {"enabled": False})
+    status, detail = call("GET", "/api/unit/grafana.container")
+    check("AutoUpdate removed again", "AutoUpdate=" not in detail.get("text", ""))
+
+    print("actions")
+    status, stopped = call("POST", "/api/unit/nginx.container/action", {"action": "stop"})
+    check("stop returns ok", status == 200 and stopped.get("ok") is True, json.dumps(stopped)[:200])
+    check("unit is inactive", stopped.get("status", {}).get("ActiveState") == "inactive",
+          str(stopped.get("status", {}).get("ActiveState")))
+    status, started = call("POST", "/api/unit/nginx.container/action", {"action": "start"})
+    check("start returns ok", started.get("ok") is True)
+    check("unit is active", started.get("status", {}).get("ActiveState") == "active")
+
+    print("logs")
+    status, logs = call("GET", "/api/unit/nginx.container/logs?lines=50")
+    check("logs returned", status == 200 and "Started nginx.service" in logs.get("output", ""),
+          logs.get("output", "")[:120])
+
+    print("create and delete")
+    name = "e2e-test"
+    status, created = call("POST", "/api/units", {
+        "name": name, "kind": "container",
+        "content": "[Unit]\nDescription=e2e\n\n[Container]\nImage=alpine:3.20\n\n[Install]\nWantedBy=default.target\n",
+    })
+    check("create returns ok", status == 200 and created.get("ok") is True, json.dumps(created)[:300])
+    check("new file exists", (created.get("file") or "").endswith("e2e-test.container"), str(created.get("file")))
+    status, state = call("GET", "/api/state")
+    check("new unit is listed", any(u["id"] == "e2e-test.container" for u in state["units"]))
+    status, deleted = call("DELETE", "/api/unit/e2e-test.container?stop=1")
+    check("delete returns ok", status == 200 and deleted.get("ok") is True, json.dumps(deleted)[:200])
+    status, state = call("GET", "/api/state")
+    check("unit is gone", not any(u["id"] == "e2e-test.container" for u in state["units"]))
+
+    print("update check")
+    status, started = call("POST", "/api/check", {})
+    check("check started", status == 200)
+    for _ in range(60):
+        status, state = call("GET", "/api/state")
+        if not state.get("check", {}).get("running"):
+            break
+        time.sleep(0.5)
+    updates = {u["id"]: (u.get("update") or {}).get("state") for u in state["units"]}
+    check("nginx flagged", updates.get("nginx.container") == "update-available", str(updates.get("nginx.container")))
+    check("postgres up to date", updates.get("postgres.container") == "up-to-date", str(updates.get("postgres.container")))
+    check("redis up to date", updates.get("redis.container") == "up-to-date", str(updates.get("redis.container")))
+    check("alpine not pulled", updates.get("alpine.container") == "not-pulled", str(updates.get("alpine.container")))
+    check("local image skipped", updates.get("uptime-kuma.container") == "local-image", str(updates.get("uptime-kuma.container")))
+
+    print("keep-alive")
+    import http.client
+    conn = http.client.HTTPConnection(BASE.split("//", 1)[1], timeout=15)
+    conn.request("POST", "/api/check", body=b"{}", headers={"Content-Type": "application/json"})
+    first = conn.getresponse()
+    first.read()
+    conn.request("GET", "/api/state")
+    second = conn.getresponse()
+    second.read()
+    check("POST then GET on one connection", first.status == 200 and second.status == 200,
+          f"{first.status} {second.status}")
+    conn.close()
+
+    print()
+    print("all checks passed" if not FAILED else f"{FAILED} check(s) failed")
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
