@@ -138,6 +138,33 @@ def main() -> int:
     check("pod restarted once", "media-pod.service" in (pod.get("restart") or ""),
           str(pod.get("restart")))
 
+    print("pod batch edit")
+    status, batch = call("GET", "/api/pod/media.pod")
+    check("pod files listed", status == 200 and
+          [f.get("id") for f in batch.get("files") or []] == ["media.pod", "jellyfin.container"],
+          str([f.get("id") for f in batch.get("files") or []]))
+    originals = {f["id"]: f["text"] for f in batch.get("files") or []}
+    edited = dict(originals)
+    edited["media.pod"] = originals["media.pod"].rstrip("\n") + "\n# edited as a group\n"
+    edited["jellyfin.container"] = originals["jellyfin.container"].replace(
+        "[Container]", "[Container]\nLabel=qm.batch=e2e", 1)
+    status, saved = call("PUT", "/api/pod/media.pod", {"files": edited, "restart": True})
+    check("batch save returns ok", status == 200 and saved.get("ok") is True, json.dumps(saved)[:400])
+    check("both files were written", sorted(saved.get("files") or []) == ["jellyfin.container", "media.pod"],
+          str(saved.get("files")))
+    check("pod restarted once", "media-pod.service" in (saved.get("action") or {}).get("output", ""),
+          str(saved.get("action")))
+    status, detail = call("GET", "/api/unit/jellyfin.container")
+    check("edited container is on disk", "qm.batch=e2e" in detail.get("text", ""))
+
+    status, bad = call("PUT", "/api/pod/media.pod", {
+        "files": {"jellyfin.container": "[Container]\nAutoUpdate=registry\n"}, "restart": False,
+    })
+    check("invalid batch is rejected", status == 400 and bad.get("ok") is False and bad.get("stage") == "validate",
+          json.dumps(bad)[:300])
+    status, detail = call("GET", "/api/unit/jellyfin.container")
+    check("rejected batch wrote nothing", "qm.batch=e2e" in detail.get("text", ""))
+
     print("keep-alive")
     import http.client
     conn = http.client.HTTPConnection(BASE.split("//", 1)[1], timeout=15)

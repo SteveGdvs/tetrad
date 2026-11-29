@@ -189,6 +189,18 @@ class Manager:
         result["id"] = self.qualify(service.config.context_id, uf.path.name)
         return result
 
+    def pod_files(self, ident: str) -> dict:
+        service, uf = self.resolve(ident)
+        data = service.pod_files(uf.path.name)
+        data["id"] = self.qualify(service.config.context_id, data["id"])
+        return data
+
+    def save_pod(self, ident: str, files: dict[str, str], restart: bool = True) -> dict:
+        service, uf = self.resolve(ident)
+        result = service.save_pod(uf.path.name, files, restart)
+        result["id"] = self.qualify(service.config.context_id, uf.path.name)
+        return result
+
     def create_unit(self, ctx_id: str, name: str, kind: str, content: str) -> dict:
         service = self.service_for(ctx_id)
         result = service.create_unit(name, kind, content)

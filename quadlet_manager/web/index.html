@@ -257,11 +257,21 @@
     font-size: 12px; line-height: 19px; background: #0c1219; border-right: 1px solid #182130;
     user-select: none; overflow: hidden; min-width: 42px;
   }
-  textarea#editor {
+  textarea#editor, textarea#b-editor {
     flex: 1; border: none; outline: none; resize: none; background: transparent; color: #d6e2f0;
     font-family: var(--mono); font-size: 12px; line-height: 19px; padding: 10px 12px;
     white-space: pre; overflow: auto; tab-size: 2;
   }
+  .batch { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: start; }
+  .batch-list { display: flex; flex-direction: column; gap: 4px; max-height: 440px; overflow: auto; }
+  .bfile {
+    text-align: left; padding: 8px 9px; border-radius: 7px; border: 1px solid transparent;
+    background: #121a24; color: var(--text); cursor: pointer; font-family: inherit;
+  }
+  .bfile:hover { background: #17212c; }
+  .bfile.active { border-color: #27405c; background: #16212e; }
+  .bfile .bname { display: block; font-size: 12px; font-weight: 600; word-break: break-all; }
+  .bfile .bmeta { display: block; color: var(--dim); font-size: 10.5px; margin-top: 2px; }
   .validation { margin-top: 12px; }
   .vline { display: flex; gap: 8px; padding: 5px 9px; border-radius: 6px; font-family: var(--mono); font-size: 11.5px; margin-bottom: 4px; }
   .vline.error { background: #241416; color: #ffb3ae; }
@@ -381,6 +391,12 @@ const S = {
   logs: null,
   dryrun: null,
   checkTimer: null,
+  batch: null,
+  batchText: {},
+  batchActive: null,
+  batchValidation: null,
+  batchLoading: false,
+  batchError: "",
 };
 
 /* ---------- transport ---------- */
@@ -635,6 +651,9 @@ async function onRoute() {
 
 /* ---------- detail ---------- */
 async function loadDetail(id) {
+  if (!S.batch || S.batch.id !== id) {
+    S.batch = null; S.batchText = {}; S.batchActive = null; S.batchValidation = null; S.batchError = "";
+  }
   $("#detail").innerHTML = `<div class="empty">Loading…</div>`;
   try {
     S.detail = await api(`/api/unit/${encodeURIComponent(id)}`);
@@ -651,6 +670,9 @@ function detailHeader() {
   const cls = st.ActiveState === "active" ? "active" : st.ActiveState === "failed" ? "failed" : "inactive";
   const label = st.ActiveState ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}` : "not loaded";
   const update = d.update?.state === "update-available";
+  const tabs = [["overview", "Overview"], ["edit", "Edit"]];
+  if (d.kind === "pod") tabs.push(["batchedit", "Edit all"]);
+  tabs.push(["generated", "Generated unit"], ["logs", "Logs"]);
   return `
     <div class="detail-head">
       <div>
@@ -670,7 +692,7 @@ function detailHeader() {
       </div>
     </div>
     <div class="detail-tabs">
-      ${[["overview", "Overview"], ["edit", "Edit"], ["generated", "Generated unit"], ["logs", "Logs"]].map(([k, label]) => `<button class="dt ${S.tab === k ? "active" : ""}" data-tab="${k}">${label}</button>`).join("")}
+      ${tabs.map(([k, label]) => `<button class="dt ${S.tab === k ? "active" : ""}" data-tab="${k}">${label}</button>`).join("")}
     </div>`;
 }
 
@@ -680,12 +702,14 @@ function renderDetail() {
   let body = "";
   if (S.tab === "overview") body = viewOverview(d);
   else if (S.tab === "edit") body = viewEdit(d);
+  else if (S.tab === "batchedit") body = viewBatchEdit(d);
   else if (S.tab === "generated") body = viewGenerated(d);
   else if (S.tab === "logs") body = `<div class="empty">Loading logs…</div>`;
   $("#detail").innerHTML = head + `<div class="detail-body" id="dbody">${body}</div>`;
   bindDetail();
   if (S.tab === "logs") loadLogs();
   if (S.tab === "edit") initEditor();
+  if (S.tab === "batchedit") initBatchEditor();
 }
 
 function viewOverview(d) {
@@ -756,6 +780,174 @@ function viewEdit(d) {
       <textarea id="editor" spellcheck="false" autocomplete="off" wrap="off">${esc(d.text)}</textarea>
     </div>
     <div class="validation" id="validation"></div>`;
+}
+
+function viewBatchEdit(d) {
+  if (S.batchError) {
+    return `<div class="empty">Could not load the pod files.<br>${esc(S.batchError)}</div>`;
+  }
+  if (!S.batch || S.batch.id !== d.id) {
+    return `<div class="empty">Loading pod files…</div>`;
+  }
+  const files = S.batch.files || [];
+  if (!files.length) return `<div class="empty">This pod has no container files.</div>`;
+  const active = files.find((f) => f.id === S.batchActive) || files[0];
+  const dirty = files.filter((f) => (S.batchText[f.id] ?? f.text) !== f.text);
+  const readOnly = files.some((f) => !f.writable);
+  return `
+    <div class="editor-bar">
+      <button class="btn primary" id="b-save">Save all & restart pod</button>
+      <label class="check"><input type="checkbox" id="b-restart" checked> Restart pod once after save</label>
+      <button class="btn ghost" id="b-revert">Revert all</button>
+      <div class="spacer"></div>
+      <span class="hint" id="b-status">${dirty.length} changed · ${files.length} file${files.length === 1 ? "" : "s"}</span>
+    </div>
+    ${readOnly ? `<div class="notice warn">One or more files are not writable by the manager; saving will be refused.</div>` : ""}
+    <div class="batch">
+      <div class="batch-list">
+        ${files.map((f) => {
+          const edited = (S.batchText[f.id] ?? f.text) !== f.text;
+          return `<button class="bfile ${f.id === active.id ? "active" : ""}" data-file="${esc(f.id)}">
+            <span class="bname">${esc(f.id)}</span>
+            <span class="bmeta">${esc(f.pod_file ? "pod file" : f.kind)}${edited ? " · edited" : ""}</span>
+          </button>`;
+        }).join("")}
+      </div>
+      <div class="editor-wrap">
+        <div class="gutter" id="b-gutter"></div>
+        <textarea id="b-editor" spellcheck="false" autocomplete="off" wrap="off">${esc(S.batchText[active.id] ?? active.text)}</textarea>
+      </div>
+    </div>
+    ${S.batchValidation ? renderBatchValidation(S.batchValidation) : `<div class="validation" id="b-validation"></div>`}`;
+}
+
+function renderBatchValidation(validation) {
+  let html = `<div class="validation">`;
+  let shown = false;
+  for (const [fid, result] of Object.entries(validation || {})) {
+    for (const message of result?.errors || []) {
+      html += `<div class="vline error">${esc(fid)} · ${esc(message)}</div>`;
+      shown = true;
+    }
+    for (const message of result?.warnings || []) {
+      html += `<div class="vline warning">${esc(fid)} · ${esc(message)}</div>`;
+      shown = true;
+    }
+  }
+  if (!shown) html += `<div class="vline ok">all files valid</div>`;
+  return html + `</div>`;
+}
+
+async function loadPodBatch(id) {
+  if (S.batchLoading) return;
+  S.batchLoading = true;
+  S.batchError = "";
+  try {
+    const data = await api(`/api/pod/${encodeURIComponent(id)}`);
+    S.batch = data;
+    S.batchText = Object.fromEntries((data.files || []).map((f) => [f.id, f.text]));
+    S.batchActive = (data.files || [])[0]?.id || null;
+    S.batchValidation = null;
+  } catch (e) {
+    S.batchError = e.message;
+    toast(e.message, "err");
+  } finally {
+    S.batchLoading = false;
+    if (S.tab === "batchedit" && S.detail?.id === id) renderDetail();
+  }
+}
+
+function initBatchEditor() {
+  if (!S.batch || S.batch.id !== S.detail?.id) {
+    if (!S.batchError) loadPodBatch(S.detail.id);
+    return;
+  }
+  const ta = $("#b-editor");
+  if (!ta) return;
+  const active = S.batch.files.find((f) => f.id === S.batchActive) || S.batch.files[0];
+  if (!active) return;
+  const sync = () => {
+    const lines = ta.value.split("\n").length;
+    $("#b-gutter").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
+    $("#b-gutter").scrollTop = ta.scrollTop;
+  };
+  sync();
+  ta.addEventListener("input", () => {
+    S.batchText[active.id] = ta.value;
+    S.dirty = true;
+    sync();
+    const changed = S.batch.files.filter((f) => (S.batchText[f.id] ?? f.text) !== f.text).length;
+    const label = $("#b-status");
+    if (label) label.textContent = `${changed} changed · ${S.batch.files.length} files`;
+  });
+  ta.addEventListener("scroll", () => { $("#b-gutter").scrollTop = ta.scrollTop; });
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const s = ta.selectionStart, en = ta.selectionEnd;
+      ta.value = ta.value.slice(0, s) + "  " + ta.value.slice(en);
+      ta.selectionStart = ta.selectionEnd = s + 2;
+      S.batchText[active.id] = ta.value;
+      S.dirty = true;
+      sync();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); saveBatch(); }
+  });
+  document.querySelectorAll(".bfile").forEach((btn) => btn.addEventListener("click", () => {
+    S.batchText[active.id] = ta.value;
+    S.batchActive = btn.dataset.file;
+    renderDetail();
+  }));
+  $("#b-save")?.addEventListener("click", saveBatch);
+  $("#b-revert")?.addEventListener("click", revertBatch);
+}
+
+async function saveBatch() {
+  if (!S.batch) return;
+  const files = S.batch.files;
+  const changed = files.filter((f) => (S.batchText[f.id] ?? f.text) !== f.text);
+  if (!changed.length) { toast("No changes to save."); return; }
+  const restart = $("#b-restart")?.checked ?? true;
+  if (!confirm(`Save ${changed.length} file${changed.length === 1 ? "" : "s"}${restart ? " and restart the pod once" : ""}?`)) return;
+  const payload = Object.fromEntries(changed.map((f) => [f.id, S.batchText[f.id]]));
+  const btn = $("#b-save");
+  if (btn) btn.disabled = true;
+  try {
+    const r = await request(`/api/pod/${encodeURIComponent(S.detail.id)}`, {
+      method: "PUT", body: { files: payload, restart },
+    });
+    if (r.ok && r.data.ok) {
+      const count = changed.length;
+      S.batch = null; S.batchText = {}; S.batchActive = null; S.batchValidation = null; S.dirty = false;
+      S.tab = "overview";
+      toast(`Saved ${count} file${count === 1 ? "" : "s"}` +
+        (r.data.action ? " and restarted the pod." : (r.data.note ? `; ${r.data.note}.` : ".")), "ok");
+      await refresh();
+      await loadDetail(S.detail.id);
+    } else if (r.data?.validation) {
+      S.batchValidation = r.data.validation;
+      const first = Object.entries(r.data.validation).find(([, res]) => res && !res.ok);
+      if (first) S.batchActive = first[0];
+      renderDetail();
+      toast(r.data.error || "Validation failed; nothing was written", "err");
+    } else {
+      toast(r.data?.error || "Save failed", "err", r.data?.reload?.output || "");
+    }
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    const again = $("#b-save");
+    if (again) again.disabled = false;
+  }
+}
+
+function revertBatch() {
+  if (!S.batch) return;
+  if (!confirm("Discard all changes to these files?")) return;
+  S.batchText = Object.fromEntries(S.batch.files.map((f) => [f.id, f.text]));
+  S.batchValidation = null;
+  S.dirty = false;
+  renderDetail();
 }
 
 function viewGenerated(d) {

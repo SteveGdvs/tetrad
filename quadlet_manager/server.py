@@ -19,6 +19,7 @@ log = logging.getLogger("quadlet-manager")
 
 MAX_BODY = 2 * 1024 * 1024
 UNIT_ROUTE = re.compile(r"^/api/unit/([^/]+)(?:/(action|update|restore|logs|backups|auto-update))?$")
+POD_ROUTE = re.compile(r"^/api/pod/([^/]+)$")
 WEB_DIR = Path(__file__).parent / "web"
 
 CSP = (
@@ -215,6 +216,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._json(self.app.manager.unit_detail(name))
                 return
+            match = POD_ROUTE.match(path)
+            if match:
+                name = urllib.parse.unquote(match.group(1))
+                self._json(self.app.manager.pod_files(name))
+                return
             self._error("not found", 404)
         except ServiceError as exc:
             self._error(str(exc), exc.status)
@@ -280,6 +286,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             path = urllib.parse.urlsplit(self.path).path
+            match = POD_ROUTE.match(path)
+            if match:
+                name = urllib.parse.unquote(match.group(1))
+                data = self._read_json()
+                files = data.get("files")
+                if not isinstance(files, dict) or not files:
+                    raise ServiceError("files must be a non-empty object")
+                clean = {str(fid): str(content) for fid, content in files.items()}
+                result = self.app.manager.save_pod(
+                    name, clean, bool(data.get("restart", True))
+                )
+                self._json(result, 200 if result.get("ok") else 400)
+                return
             match = UNIT_ROUTE.match(path)
             if not match:
                 self._error("not found", 404)

@@ -491,6 +491,142 @@ class Service:
             "status": after,
         }
 
+    def pod_files(self, name: str) -> dict:
+        """Return the pod file and its member container files for batch editing."""
+        pod = self.find(name)
+        if pod.kind != "pod":
+            raise ServiceError("not a pod unit")
+        units = [uf for uf in self.units() if not uf.shadowed_by]
+        owner = _pod_ownership(units)
+        members = [
+            uf for uf in units
+            if uf.kind == "container" and owner.get(uf.id) == pod.id
+        ]
+        members.sort(key=lambda u: u.name)
+        watch = [pod.unit, *[u.unit for u in members]]
+        statuses = (
+            self.systemd.show(watch)
+            if self.config.manager_running and watch
+            else {}
+        )
+
+        def entry(uf: quadlets.UnitFile) -> dict:
+            status = statuses.get(uf.unit, {})
+            return {
+                "id": uf.id,
+                "name": uf.name,
+                "kind": uf.kind,
+                "file": str(uf.path),
+                "unit": uf.unit,
+                "text": uf.text,
+                "writable": self.config.writable(uf.path),
+                "status": {
+                    "load": status.get("LoadState", ""),
+                    "active": status.get("ActiveState", ""),
+                    "sub": status.get("SubState", ""),
+                },
+                "update": self.updates.get(uf.id),
+                "pod_file": uf.id == pod.id,
+            }
+
+        return {
+            "id": pod.id,
+            "name": pod.name,
+            "unit": pod.unit,
+            "files": [entry(pod)] + [entry(uf) for uf in members],
+        }
+
+    @serialized
+    def save_pod(self, name: str, files: dict[str, str], restart: bool = True) -> dict:
+        """Validate and write several pod files, then restart the pod once.
+
+        Every file is validated before anything is written. If systemd rejects
+        any generated unit afterwards, all files are restored together, so the
+        pod never ends up with half of an edit.
+        """
+        pod = self.find(name)
+        if pod.kind != "pod":
+            raise ServiceError("not a pod unit")
+        if not files:
+            raise ServiceError("no files to save")
+        units = [uf for uf in self.units() if not uf.shadowed_by]
+        owner = _pod_ownership(units)
+        members = {
+            uf.id: uf for uf in units
+            if uf.kind == "container" and owner.get(uf.id) == pod.id
+        }
+        editable = {pod.id: pod, **members}
+        unknown = sorted(set(files) - set(editable))
+        if unknown:
+            raise ServiceError(f"not part of {pod.filename}: {', '.join(unknown)}")
+        for fid in files:
+            if not self.config.writable(editable[fid].path):
+                raise ServiceError(f"{editable[fid].path} is not writable", 403)
+
+        validation = {
+            fid: self.validate(editable[fid].filename, content)
+            for fid, content in files.items()
+        }
+        if any(not result["ok"] for result in validation.values()):
+            return {"ok": False, "stage": "validate", "validation": validation}
+
+        watch = list(dict.fromkeys([pod.unit, *[editable[fid].unit for fid in files]]))
+        before = self.systemd.show(watch) if self.config.manager_running else {}
+        backups = {}
+        for fid, content in files.items():
+            uf = editable[fid]
+            backups[fid] = str(quadlets.backup(self.config, uf.path) or "")
+            _atomic_write(uf.path, content, self.config.uid, self.config.gid)
+
+        reload_result = self.systemd.daemon_reload()
+        after = self.systemd.show(watch) if self.config.manager_running else {}
+        bad_states = ("not-found", "bad-setting", "error", "masked")
+        broken = [
+            editable[fid].unit for fid in files
+            if after.get(editable[fid].unit, {}).get("LoadState") in bad_states
+            and before.get(editable[fid].unit, {}).get("LoadState") not in bad_states
+        ]
+        if broken:
+            for fid, backup in backups.items():
+                if backup:
+                    shutil.copy2(backup, editable[fid].path)
+            self.systemd.daemon_reload()
+            return {
+                "ok": False,
+                "stage": "reload",
+                "rolled_back": True,
+                "broken": broken,
+                "validation": validation,
+                "reload": {"ok": reload_result.ok, "output": reload_result.message},
+                "error": "systemd rejected the edit; every changed file was restored",
+            }
+
+        action = None
+        note = ""
+        if restart:
+            if before.get(pod.unit, {}).get("ActiveState") == "active":
+                res = self.systemd.action(pod.unit, "restart")
+                action = {"ok": res.ok, "output": res.message}
+            else:
+                note = "pod was not running; changes apply on next start"
+
+        with self.lock:
+            for fid in files:
+                if editable[fid].kind == "container":
+                    self.updates.pop(fid, None)
+            self._save_cache()
+
+        return {
+            "ok": True,
+            "stage": "saved",
+            "files": sorted(files),
+            "backups": backups,
+            "validation": validation,
+            "reload": {"ok": reload_result.ok, "output": reload_result.message},
+            "action": action,
+            "note": note,
+        }
+
     @serialized
     def create_unit(self, name: str, kind: str, content: str) -> dict:
         if not NAME_RE.match(name):

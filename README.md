@@ -238,7 +238,27 @@ have no pod-level switch, so scheduled automatic updates restart members
 individually. Use the pod action when the containers must switch versions
 together.
 
-The detail page has four tabs:
+### Editing a pod's unit files
+
+**Update pod** only pulls images and restarts; it does not change the unit
+files. To change the files themselves — a new `Image=` tag, environment
+variables, ports, anything — open the pod and use the **Edit all** tab.
+
+It loads the `.pod` file and every container that belongs to it into one
+editor, with a file list on the left. **Save all & restart pod**:
+
+1. Validates every changed file and writes nothing unless all of them pass.
+2. Backs up each file, writes them together, and runs one `daemon-reload`.
+3. Checks the generated units; if systemd rejects any of them, restores every
+   changed file from its backup, so the pod is never left with half an edit.
+4. Restarts the pod once (unless it was stopped, in which case the changes
+   apply on the next start).
+
+That is the difference between the two actions: **Update pod** keeps the files
+and refreshes the running images, **Edit all** changes the definitions and
+applies them in one restart.
+
+The detail page has four tabs, plus **Edit all** for a pod:
 
 - **Overview** — image, digests, container state, ports, restart count, and the
   parsed contents of the file. The Auto-update card has an Enable/Disable button
