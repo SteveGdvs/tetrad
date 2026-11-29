@@ -16,7 +16,7 @@ from quadlet_manager import quadlets
 from quadlet_manager.config import Config
 from quadlet_manager.contexts import build_contexts
 from quadlet_manager.manager import Manager
-from quadlet_manager.service import ServiceError
+from quadlet_manager.service import ServiceError, _pod_ownership
 from quadlet_manager.registry import (
     ImageRef,
     RemoteManifest,
@@ -271,6 +271,62 @@ class DiscoveryTests(unittest.TestCase):
             units = quadlets.discover(config)
             self.assertEqual(len(units), 2)
             self.assertTrue(all(u.conflict for u in units))
+
+
+class PodOwnershipTests(unittest.TestCase):
+    def _units(self, root: Path):
+        return quadlets.discover(Config(scope="system", quadlet_dirs=[root], state_dir=root / "state"))
+
+    def _unit(self, root: Path, name: str, body: str):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        return quadlets.load(path)
+
+    def test_related_units_follow_the_pod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "media.pod", "[Pod]\nPodName=media\nNetwork=media-net\n")
+            self._unit(root, "media-data.volume", "[Volume]\nVolumeName=media-data\n")
+            self._unit(root, "media-net.network", "[Network]\nNetworkName=media-net\n")
+            self._unit(
+                root, "jellyfin.container",
+                "[Container]\nImage=jellyfin\nPod=media\nVolume=media-data:/config\nNetwork=media-net\n",
+            )
+            owner = _pod_ownership(self._units(root))
+            self.assertEqual(owner.get("jellyfin.container"), "media.pod")
+            self.assertEqual(owner.get("media-data.volume"), "media.pod")
+            self.assertEqual(owner.get("media-net.network"), "media.pod")
+
+    def test_volume_shared_by_two_pods_stays_top_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "a.pod", "[Pod]\nPodName=a\n")
+            self._unit(root, "b.pod", "[Pod]\nPodName=b\n")
+            self._unit(root, "shared.volume", "[Volume]\nVolumeName=shared\n")
+            self._unit(root, "a.container", "[Container]\nImage=nginx\nPod=a.pod\nVolume=shared:/x\n")
+            self._unit(root, "b.container", "[Container]\nImage=nginx\nPod=b.pod\nVolume=shared:/x\n")
+            owner = _pod_ownership(self._units(root))
+            self.assertNotIn("shared.volume", owner)
+
+    def test_volume_shared_with_a_standalone_container_still_follows_the_pod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "a.pod", "[Pod]\nPodName=a\n")
+            self._unit(root, "data.volume", "[Volume]\nVolumeName=data\n")
+            self._unit(root, "a.container", "[Container]\nImage=nginx\nPod=a.pod\nVolume=data:/x\n")
+            self._unit(root, "standalone.container", "[Container]\nImage=nginx\nVolume=data:/y\n")
+            owner = _pod_ownership(self._units(root))
+            self.assertEqual(owner.get("data.volume"), "a.pod")
+
+    def test_volume_used_only_outside_the_pod_stays_top_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "a.pod", "[Pod]\nPodName=a\n")
+            self._unit(root, "data.volume", "[Volume]\nVolumeName=data\n")
+            self._unit(root, "standalone.container", "[Container]\nImage=nginx\nVolume=data:/y\n")
+            owner = _pod_ownership(self._units(root))
+            self.assertNotIn("data.volume", owner)
 
 
 class ConfigTests(unittest.TestCase):

@@ -281,11 +281,11 @@ class Service:
             else {}
         )
         containers = self._containers()
+        active = [uf for uf in units if not uf.shadowed_by]
+        pod_owner = _pod_ownership(active)
 
         items = []
-        for uf in units:
-            if uf.shadowed_by:
-                continue
+        for uf in active:
             status = statuses.get(uf.unit, {})
             container = self._container_for(uf, containers)
             update = self.updates.get(uf.path.name)
@@ -306,6 +306,7 @@ class Service:
                 "kind": uf.kind,
                 "file": str(uf.path),
                 "unit": uf.unit,
+                "pod": pod_owner.get(uf.path.name),
                 "writable": self.config.writable(uf.path),
                 "description": uf.value("Description", "Unit") or "",
                 "image": image,
@@ -625,6 +626,74 @@ class Service:
 
 
 # -- helpers ----------------------------------------------------------------
+
+
+def _pod_ownership(units: list[quadlets.UnitFile]) -> dict[str, str]:
+    """Map unit id to the pod unit it belongs to.
+
+    Containers join a pod through Pod= (unit file, pod name or generated name).
+    A volume or network is attached when exactly one pod uses it, either through
+    the pod file itself or through one of its containers. One used by several
+    pods stays at the top level so it is not attributed to a single pod.
+    """
+    pods = [u for u in units if u.kind == "pod"]
+    if not pods:
+        return {}
+
+    by_ref: dict[str, str] = {}
+    for pod in pods:
+        refs = {pod.name, pod.path.name, f"systemd-{pod.name}"}
+        named = pod.value("PodName", "Pod")
+        if named:
+            refs.add(named)
+        for ref in refs:
+            by_ref[ref] = pod.id
+
+    member: dict[str, str] = {}
+    for uf in units:
+        if uf.kind != "container":
+            continue
+        ref = (uf.value("Pod", "Container") or "").strip()
+        owner = by_ref.get(ref)
+        if owner:
+            member[uf.id] = owner
+
+    ref_users: dict[str, set[str]] = {}
+    for uf in units:
+        if uf.kind == "container":
+            section = "Container"
+        elif uf.kind == "pod":
+            section = "Pod"
+        else:
+            continue
+        for key in ("Volume", "Network"):
+            for value in uf.values(key, section):
+                ref = value.split(":", 1)[0].strip()
+                if ref:
+                    ref_users.setdefault(ref, set()).add(uf.id)
+
+    pod_ids = {pod.id for pod in pods}
+    for uf in units:
+        if uf.kind not in ("volume", "network"):
+            continue
+        refs = {uf.name, uf.path.name}
+        named = uf.value("VolumeName" if uf.kind == "volume" else "NetworkName")
+        if named:
+            refs.add(named)
+        users: set[str] = set()
+        for ref in refs:
+            users |= ref_users.get(ref, set())
+        owners: set[str] = set()
+        for user in users:
+            owner = member.get(user)
+            if owner is None and user in pod_ids:
+                owner = user
+            if owner:
+                owners.add(owner)
+        if len(owners) == 1:
+            member[uf.id] = owners.pop()
+
+    return member
 
 
 def _read(path: Path) -> str:

@@ -206,10 +206,12 @@ updates can use `--update`.
 
 ## Using it
 
-The **Units** tab lists every file, grouped by account and then by kind. A green
-dot means the unit is active, red means failed. An amber dot on the right means
-the image has an update. The account selector above the list filters it to one
-account.
+The **Units** tab lists every file, grouped by account and then by kind. Units
+that belong to a pod are nested under it: containers follow `Pod=`, and volumes
+or networks used by exactly one pod are shown beneath it. An artifact used by
+several pods stays in its own kind section. A green dot means the unit is
+active, red means failed. An amber dot on the right means the image has an
+update. The account selector above the list filters it to one account.
 
 The detail page has four tabs:
 

@@ -154,6 +154,13 @@
   }
   .row:hover { background: #151d27; }
   .row.active { background: #16212e; border-color: #27405c; }
+  .row.pod-head { background: #121a24; border-color: #1d2937; }
+  .row.pod-head:hover { background: #17212c; }
+  .row.child { margin-left: 20px; }
+  .row.child::before {
+    content: ""; position: absolute; left: -11px; top: -3px; bottom: -3px;
+    border-left: 1px solid #223041;
+  }
   .row .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: none; background: #3a4657; }
   .row .dot.active { background: var(--green); box-shadow: 0 0 0 3px #3fb95022; }
   .row .dot.failed { background: var(--red); box-shadow: 0 0 0 3px #f8514922; }
@@ -485,48 +492,105 @@ function timeAgo(date) {
 }
 
 /* ---------- list ---------- */
+const KIND_RANK = { container: 1, kube: 2, network: 3, volume: 4, image: 5, build: 6, socket: 7 };
+
+function podSummary(kids) {
+  const counts = {};
+  for (const k of kids) counts[k.kind] = (counts[k.kind] || 0) + 1;
+  const parts = Object.entries(counts).map(([kind, n]) => `${n} ${kind}${n === 1 ? "" : "s"}`);
+  return parts.join(" · ") || "no members";
+}
+
+function unitRow(u, opts = {}) {
+  const st = u.status || {};
+  const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
+  const hasUpdate = u.update?.state === "update-available";
+  const selected = S.route.view === "units" && S.route.id === u.id;
+  const classes = ["row", opts.child && "child", opts.podHead && "pod-head", selected && "active"].filter(Boolean).join(" ");
+  const subtitle = opts.subtitle ?? u.subtitle ?? u.image ?? u.file;
+  return `
+    <div class="${classes}" data-id="${esc(u.id)}">
+      <span class="dot ${dotClass}"></span>
+      <div class="row-main">
+        <div class="row-name"><span class="nm">${esc(u.name)}</span><span class="badge ${esc(u.kind)}">${esc(u.kind)}</span></div>
+        <div class="row-sub">${esc(subtitle)}</div>
+      </div>
+      ${hasUpdate ? `<span class="updot" title="Image update available"></span>` : ""}
+    </div>`;
+}
+
 function renderList() {
   const d = S.data; if (!d) return;
   const q = ($("#search").value || "").trim().toLowerCase();
   const ctxFilter = $("#ctx-filter")?.value || "";
   const low = (v) => String(v || "").toLowerCase();
-  const units = d.units.filter((u) =>
-    (!ctxFilter || u.context === ctxFilter) &&
-    (!q || low(u.id).includes(q) || low(u.image).includes(q) || low(u.context_label).includes(q)));
-  if (!units.length) {
-    $("#list").innerHTML = `<div class="empty">${d.units.length ? "No units match that filter." : `No quadlet files found.<br><code>${d.dirs.map(esc).join("<br>")}</code>`}</div>`;
+  const matches = (u) => !q ||
+    [u.id, u.name, u.kind, u.image, u.subtitle, u.context_label].some((v) => low(v).includes(q));
+  const inScope = d.units.filter((u) => !ctxFilter || u.context === ctxFilter);
+
+  if (!d.units.length) {
+    $("#list").innerHTML = `<div class="empty">No quadlet files found.<br><code>${d.dirs.map(esc).join("<br>")}</code></div>`;
     return;
   }
+  if (!inScope.length) {
+    $("#list").innerHTML = `<div class="empty">No units match that filter.</div>`;
+    return;
+  }
+
+  const byKindName = (a, b) =>
+    (KIND_RANK[a.kind] ?? 99) - (KIND_RANK[b.kind] ?? 99) ||
+    String(a.name).localeCompare(String(b.name));
   const order = (d.contexts || []).map((c) => c.id);
-  const sorted = [...units].sort((a, b) =>
-    order.indexOf(a.context) - order.indexOf(b.context) ||
-    String(a.kind).localeCompare(String(b.kind)) ||
-    String(a.name).localeCompare(String(b.name)));
+  const present = [...new Set(inScope.map((u) => u.context))];
+  const ctxIds = [
+    ...order.filter((id) => present.includes(id)),
+    ...present.filter((id) => !order.includes(id)),
+  ];
+
   let html = "";
-  let lastCtx = null, lastKind = null;
-  for (const u of sorted) {
-    if (u.context !== lastCtx) {
-      html += `<div class="group-label ctx">${esc(u.context_label || u.context || "system")}</div>`;
-      lastCtx = u.context;
-      lastKind = null;
+  for (const ctx of ctxIds) {
+    const inCtx = inScope.filter((u) => u.context === ctx);
+    const pods = inCtx.filter((u) => u.kind === "pod").sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const podIds = new Set(pods.map((p) => p.id));
+    const kids = new Map(pods.map((p) => [p.id, []]));
+    const loose = [];
+    for (const u of inCtx) {
+      if (u.kind === "pod") continue;
+      if (u.pod && podIds.has(u.pod)) kids.get(u.pod).push(u);
+      else loose.push(u);
     }
-    if (u.kind !== lastKind) {
-      html += `<div class="group-label">${esc(u.kind)}</div>`;
-      lastKind = u.kind;
+
+    const blocks = [];
+    for (const pod of pods) {
+      const allKids = kids.get(pod.id).sort(byKindName);
+      const podMatches = matches(pod);
+      const shownKids = podMatches ? allKids : allKids.filter(matches);
+      if (podMatches || shownKids.length) blocks.push({ pod, kids: shownKids, total: allKids });
     }
-    const st = u.status || {};
-    const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
-    const hasUpdate = u.update?.state === "update-available";
-    const selected = S.route.view === "units" && S.route.id === u.id;
-    html += `
-      <div class="row ${selected ? "active" : ""}" data-id="${esc(u.id)}">
-        <span class="dot ${dotClass}"></span>
-        <div class="row-main">
-          <div class="row-name"><span class="nm">${esc(u.name)}</span><span class="badge ${esc(u.kind)}">${esc(u.kind)}</span></div>
-          <div class="row-sub">${esc(u.subtitle || u.image || u.file)}</div>
-        </div>
-        ${hasUpdate ? `<span class="updot" title="Image update available"></span>` : ""}
-      </div>`;
+    const looseShown = loose.filter(matches).sort(byKindName);
+    if (!blocks.length && !looseShown.length) continue;
+
+    html += `<div class="group-label ctx">${esc(inCtx[0].context_label || ctx || "system")}</div>`;
+    for (const block of blocks) {
+      const desc = block.pod.subtitle && block.pod.subtitle !== block.pod.name ? block.pod.subtitle : "";
+      const subtitle = [desc, podSummary(block.total)].filter(Boolean).join(" · ");
+      html += unitRow(block.pod, { podHead: true, subtitle });
+      for (const kid of block.kids) html += unitRow(kid, { child: true });
+    }
+
+    let lastKind = null;
+    for (const u of looseShown) {
+      if (u.kind !== lastKind) {
+        html += `<div class="group-label">${esc(u.kind)}</div>`;
+        lastKind = u.kind;
+      }
+      html += unitRow(u);
+    }
+  }
+
+  if (!html) {
+    $("#list").innerHTML = `<div class="empty">No units match that filter.</div>`;
+    return;
   }
   $("#list").innerHTML = html;
   $("#list").querySelectorAll(".row").forEach((row) => {
