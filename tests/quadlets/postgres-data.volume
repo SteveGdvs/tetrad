@@ -1,0 +1,8 @@
+[Unit]
+Description=postgres data volume
+
+[Volume]
+VolumeName=postgres-data
+
+[Install]
+WantedBy=default.target

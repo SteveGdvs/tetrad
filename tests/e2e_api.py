@@ -42,7 +42,7 @@ def main() -> int:
     print("state")
     status, state = call("GET", "/api/state")
     check("GET /api/state returns 200", status == 200, str(status))
-    check("ten units discovered", state.get("summary", {}).get("total") == 10, str(state.get("summary")))
+    check("twelve units discovered", state.get("summary", {}).get("total") == 12, str(state.get("summary")))
     check("podman version reported", "podman" in (state.get("version") or ""), state.get("version", ""))
 
     print("detail")
@@ -138,32 +138,64 @@ def main() -> int:
     check("pod restarted once", "media-pod.service" in (pod.get("restart") or ""),
           str(pod.get("restart")))
 
+    print("grouping")
+    groups = {u["id"]: u.get("group") for u in state["units"]}
+    check("volume grouped under its pod", groups.get("media.volume") == "media.pod", str(groups.get("media.volume")))
+    check("network grouped under its pod", groups.get("media.network") == "media.pod", str(groups.get("media.network")))
+    check("standalone volume grouped under its container",
+          groups.get("postgres-data.volume") == "postgres.container", str(groups.get("postgres-data.volume")))
+    check("pod members keep their pod", groups.get("jellyfin.container") == "media.pod",
+          str(groups.get("jellyfin.container")))
+    check("plain unit has no group", groups.get("alpine.container") is None, str(groups.get("alpine.container")))
+
     print("pod batch edit")
-    status, batch = call("GET", "/api/pod/media.pod")
+    status, batch = call("GET", "/api/group/media.pod")
     check("pod files listed", status == 200 and
-          [f.get("id") for f in batch.get("files") or []] == ["media.pod", "jellyfin.container"],
+          [f.get("id") for f in batch.get("files") or []] ==
+          ["media.pod", "jellyfin.container", "media.volume", "media.network"],
           str([f.get("id") for f in batch.get("files") or []]))
     originals = {f["id"]: f["text"] for f in batch.get("files") or []}
     edited = dict(originals)
     edited["media.pod"] = originals["media.pod"].rstrip("\n") + "\n# edited as a group\n"
     edited["jellyfin.container"] = originals["jellyfin.container"].replace(
         "[Container]", "[Container]\nLabel=qm.batch=e2e", 1)
-    status, saved = call("PUT", "/api/pod/media.pod", {"files": edited, "restart": True})
+    status, saved = call("PUT", "/api/group/media.pod", {"files": edited, "restart": True})
     check("batch save returns ok", status == 200 and saved.get("ok") is True, json.dumps(saved)[:400])
-    check("both files were written", sorted(saved.get("files") or []) == ["jellyfin.container", "media.pod"],
+    check("only the changed files were written",
+          sorted(saved.get("files") or []) == ["jellyfin.container", "media.pod"],
           str(saved.get("files")))
     check("pod restarted once", "media-pod.service" in (saved.get("action") or {}).get("output", ""),
           str(saved.get("action")))
     status, detail = call("GET", "/api/unit/jellyfin.container")
     check("edited container is on disk", "qm.batch=e2e" in detail.get("text", ""))
 
-    status, bad = call("PUT", "/api/pod/media.pod", {
+    status, bad = call("PUT", "/api/group/media.pod", {
         "files": {"jellyfin.container": "[Container]\nAutoUpdate=registry\n"}, "restart": False,
     })
     check("invalid batch is rejected", status == 400 and bad.get("ok") is False and bad.get("stage") == "validate",
           json.dumps(bad)[:300])
     status, detail = call("GET", "/api/unit/jellyfin.container")
     check("rejected batch wrote nothing", "qm.batch=e2e" in detail.get("text", ""))
+
+    print("standalone group edit")
+    status, group = call("GET", "/api/group/postgres.container")
+    check("standalone group listed", status == 200 and
+          [f.get("id") for f in group.get("files") or []] == ["postgres.container", "postgres-data.volume"],
+          str([f.get("id") for f in group.get("files") or []]))
+    base = {f["id"]: f["text"] for f in group.get("files") or []}
+    both = {
+        "postgres.container": base["postgres.container"].replace("HealthRetries=5", "HealthRetries=6"),
+        "postgres-data.volume": base["postgres-data.volume"].rstrip("\n") + "\n# edited with its container\n",
+    }
+    status, saved = call("PUT", "/api/group/postgres.container", {"files": both, "restart": True})
+    check("standalone group save returns ok", status == 200 and saved.get("ok") is True, json.dumps(saved)[:400])
+    check("standalone group restarted its container",
+          "postgres.service" in (saved.get("action") or {}).get("output", ""), str(saved.get("action")))
+    status, detail = call("GET", "/api/unit/postgres-data.volume")
+    check("standalone volume was written", "edited with its container" in detail.get("text", ""))
+    status, lone = call("GET", "/api/group/alpine.container")
+    check("unit without a group is refused", status == 400 and lone.get("error") == "not a group unit",
+          json.dumps(lone)[:200])
 
     print("keep-alive")
     import http.client

@@ -1,0 +1,8 @@
+[Unit]
+Description=redis data volume
+
+[Volume]
+VolumeName=redis-data
+
+[Install]
+WantedBy=default.target

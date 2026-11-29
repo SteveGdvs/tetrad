@@ -16,7 +16,7 @@ from quadlet_manager import quadlets
 from quadlet_manager.config import Config
 from quadlet_manager.contexts import build_contexts
 from quadlet_manager.manager import Manager
-from quadlet_manager.service import ServiceError, _pod_ownership
+from quadlet_manager.service import ServiceError, _group_ownership, _pod_ownership
 from quadlet_manager.registry import (
     ImageRef,
     RemoteManifest,
@@ -327,6 +327,68 @@ class PodOwnershipTests(unittest.TestCase):
             self._unit(root, "standalone.container", "[Container]\nImage=nginx\nVolume=data:/y\n")
             owner = _pod_ownership(self._units(root))
             self.assertNotIn("data.volume", owner)
+
+
+class GroupOwnershipTests(unittest.TestCase):
+    def _units(self, root: Path):
+        return quadlets.discover(Config(scope="system", quadlet_dirs=[root], state_dir=root / "state"))
+
+    def _unit(self, root: Path, name: str, body: str):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        return quadlets.load(path)
+
+    def test_standalone_container_owns_its_volume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "postgres-data.volume", "[Volume]\nVolumeName=postgres-data\n")
+            self._unit(root, "postgres.container", "[Container]\nImage=postgres\nVolume=postgres-data:/var/lib/postgresql/data:Z\n")
+            owner = _group_ownership(self._units(root))
+            self.assertEqual(owner.get("postgres-data.volume"), "postgres.container")
+
+    def test_standalone_container_owns_its_network(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "web.network", "[Network]\nNetworkName=web-net\n")
+            self._unit(root, "web.container", "[Container]\nImage=nginx\nNetwork=web-net\n")
+            owner = _group_ownership(self._units(root))
+            self.assertEqual(owner.get("web.network"), "web.container")
+
+    def test_volume_used_by_two_standalone_containers_stays_top_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "shared.volume", "[Volume]\nVolumeName=shared\n")
+            self._unit(root, "one.container", "[Container]\nImage=nginx\nVolume=shared:/a\n")
+            self._unit(root, "two.container", "[Container]\nImage=nginx\nVolume=shared:/b\n")
+            owner = _group_ownership(self._units(root))
+            self.assertNotIn("shared.volume", owner)
+
+    def test_pod_wins_over_a_standalone_container(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "a.pod", "[Pod]\nPodName=a\n")
+            self._unit(root, "data.volume", "[Volume]\nVolumeName=data\n")
+            self._unit(root, "a.container", "[Container]\nImage=nginx\nPod=a.pod\nVolume=data:/x\n")
+            self._unit(root, "standalone.container", "[Container]\nImage=nginx\nVolume=data:/y\n")
+            owner = _group_ownership(self._units(root))
+            self.assertEqual(owner.get("data.volume"), "a.pod")
+            self.assertNotIn("standalone.container", owner)
+
+    def test_container_in_a_pod_is_not_its_own_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "a.pod", "[Pod]\nPodName=a\n")
+            self._unit(root, "a.container", "[Container]\nImage=nginx\nPod=a.pod\n")
+            owner = _group_ownership(self._units(root))
+            self.assertEqual(owner.get("a.container"), "a.pod")
+
+    def test_artifact_without_users_is_not_grouped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._unit(root, "orphan.volume", "[Volume]\nVolumeName=orphan\n")
+            owner = _group_ownership(self._units(root))
+            self.assertEqual(owner, {})
 
 
 class ConfigTests(unittest.TestCase):

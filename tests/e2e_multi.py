@@ -48,7 +48,7 @@ def main() -> int:
     check("multi flag set", state.get("multi") is True)
     check("system account present", accounts.get("system", {}).get("scope") == "system")
     check("alice is a user account", accounts.get("alice", {}).get("scope") == "user")
-    check("thirteen units", state["summary"]["total"] == 13, str(state["summary"]))
+    check("fifteen units", state["summary"]["total"] == 15, str(state["summary"]))
 
     ids = {u["id"] for u in state["units"]}
     check("system ids prefixed", "system:nginx.container" in ids)

@@ -189,17 +189,21 @@ class Manager:
         result["id"] = self.qualify(service.config.context_id, uf.path.name)
         return result
 
-    def pod_files(self, ident: str) -> dict:
+    def group_files(self, ident: str) -> dict:
+        """Files of one group. File ids stay bare: a batch never spans accounts."""
         service, uf = self.resolve(ident)
-        data = service.pod_files(uf.path.name)
+        data = service.group_files(uf.path.name)
         data["id"] = self.qualify(service.config.context_id, data["id"])
         return data
 
-    def save_pod(self, ident: str, files: dict[str, str], restart: bool = True) -> dict:
+    def save_group(self, ident: str, files: dict[str, str], restart: bool = True) -> dict:
         service, uf = self.resolve(ident)
-        result = service.save_pod(uf.path.name, files, restart)
+        result = service.save_group(uf.path.name, files, restart)
         result["id"] = self.qualify(service.config.context_id, uf.path.name)
         return result
+
+    pod_files = group_files
+    save_pod = save_group
 
     def create_unit(self, ctx_id: str, name: str, kind: str, content: str) -> dict:
         service = self.service_for(ctx_id)

@@ -154,8 +154,8 @@
   }
   .row:hover { background: #151d27; }
   .row.active { background: #16212e; border-color: #27405c; }
-  .row.pod-head { background: #121a24; border-color: #1d2937; }
-  .row.pod-head:hover { background: #17212c; }
+  .row.group-head { background: #121a24; border-color: #1d2937; }
+  .row.group-head:hover { background: #17212c; }
   .row.child { margin-left: 20px; }
   .row.child::before {
     content: ""; position: absolute; left: -11px; top: -3px; bottom: -3px;
@@ -510,7 +510,7 @@ function timeAgo(date) {
 /* ---------- list ---------- */
 const KIND_RANK = { container: 1, kube: 2, network: 3, volume: 4, image: 5, build: 6, socket: 7 };
 
-function podSummary(kids) {
+function groupSummary(kids) {
   const counts = {};
   for (const k of kids) counts[k.kind] = (counts[k.kind] || 0) + 1;
   const parts = Object.entries(counts).map(([kind, n]) => `${n} ${kind}${n === 1 ? "" : "s"}`);
@@ -522,7 +522,7 @@ function unitRow(u, opts = {}) {
   const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
   const hasUpdate = opts.hasUpdate ?? (u.update?.state === "update-available");
   const selected = S.route.view === "units" && S.route.id === u.id;
-  const classes = ["row", opts.child && "child", opts.podHead && "pod-head", selected && "active"].filter(Boolean).join(" ");
+  const classes = ["row", opts.child && "child", opts.groupHead && "group-head", selected && "active"].filter(Boolean).join(" ");
   const subtitle = opts.subtitle ?? u.subtitle ?? u.image ?? u.file;
   return `
     <div class="${classes}" data-id="${esc(u.id)}">
@@ -566,32 +566,38 @@ function renderList() {
   let html = "";
   for (const ctx of ctxIds) {
     const inCtx = inScope.filter((u) => u.context === ctx);
-    const pods = inCtx.filter((u) => u.kind === "pod").sort((a, b) => String(a.name).localeCompare(String(b.name)));
-    const podIds = new Set(pods.map((p) => p.id));
-    const kids = new Map(pods.map((p) => [p.id, []]));
-    const loose = [];
+    // A group head is a pod, or a container outside every pod that owns the
+    // only reference to a volume or network. Everything else stands alone.
+    const kids = new Map();
     for (const u of inCtx) {
-      if (u.kind === "pod") continue;
-      if (u.pod && podIds.has(u.pod)) kids.get(u.pod).push(u);
-      else loose.push(u);
+      if (!u.group) continue;
+      if (!kids.has(u.group)) kids.set(u.group, []);
+      kids.get(u.group).push(u);
     }
+    const heads = inCtx.filter((u) => !u.group && kids.has(u.id));
+    heads.sort((a, b) =>
+      (a.kind === "pod" ? 0 : 1) - (b.kind === "pod" ? 0 : 1) || byKindName(a, b));
+    const headIds = new Set(heads.map((h) => h.id));
 
     const blocks = [];
-    for (const pod of pods) {
-      const allKids = kids.get(pod.id).sort(byKindName);
-      const podMatches = matches(pod);
-      const shownKids = podMatches ? allKids : allKids.filter(matches);
-      if (podMatches || shownKids.length) blocks.push({ pod, kids: shownKids, total: allKids });
+    for (const head of heads) {
+      const allKids = kids.get(head.id).sort(byKindName);
+      const headMatches = matches(head);
+      const shownKids = headMatches ? allKids : allKids.filter(matches);
+      if (headMatches || shownKids.length) blocks.push({ head, kids: shownKids, total: allKids });
     }
-    const looseShown = loose.filter(matches).sort(byKindName);
+    const looseShown = inCtx
+      .filter((u) => !u.group && !headIds.has(u.id))
+      .filter(matches)
+      .sort(byKindName);
     if (!blocks.length && !looseShown.length) continue;
 
     html += `<div class="group-label ctx">${esc(inCtx[0].context_label || ctx || "system")}</div>`;
     for (const block of blocks) {
-      const desc = block.pod.subtitle && block.pod.subtitle !== block.pod.name ? block.pod.subtitle : "";
-      const subtitle = [desc, podSummary(block.total)].filter(Boolean).join(" · ");
-      const hasUpdate = block.total.some((kid) => kid.update?.state === "update-available");
-      html += unitRow(block.pod, { podHead: true, subtitle, hasUpdate });
+      const desc = block.head.subtitle && block.head.subtitle !== block.head.name ? block.head.subtitle : "";
+      const subtitle = [desc, groupSummary(block.total)].filter(Boolean).join(" · ");
+      const hasUpdate = [block.head, ...block.total].some((u) => u.update?.state === "update-available");
+      html += unitRow(block.head, { groupHead: true, subtitle, hasUpdate });
       for (const kid of block.kids) html += unitRow(kid, { child: true });
     }
 
@@ -664,15 +670,21 @@ async function loadDetail(id) {
   }
 }
 
+function tabsFor(d) {
+  const tabs = [["overview", "Overview"], ["edit", "Edit"]];
+  // A pod always heads a group; a container only when it owns storage.
+  if (d.kind === "pod" || (d.group_members || []).length) tabs.push(["batchedit", "Edit all"]);
+  tabs.push(["generated", "Generated unit"], ["logs", "Logs"]);
+  return tabs;
+}
+
 function detailHeader() {
   const d = S.detail;
   const st = d.status || {};
   const cls = st.ActiveState === "active" ? "active" : st.ActiveState === "failed" ? "failed" : "inactive";
   const label = st.ActiveState ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}` : "not loaded";
   const update = d.update?.state === "update-available";
-  const tabs = [["overview", "Overview"], ["edit", "Edit"]];
-  if (d.kind === "pod") tabs.push(["batchedit", "Edit all"]);
-  tabs.push(["generated", "Generated unit"], ["logs", "Logs"]);
+  const tabs = tabsFor(d);
   return `
     <div class="detail-head">
       <div>
@@ -698,6 +710,9 @@ function detailHeader() {
 
 function renderDetail() {
   const d = S.detail; if (!d) return;
+  // S.tab survives a switch between units, so a tab that only exists on the
+  // previous unit (Edit all, on a pod) must not leak into a plain volume.
+  if (!tabsFor(d).some(([key]) => key === S.tab)) S.tab = "overview";
   const head = detailHeader();
   let body = "";
   if (S.tab === "overview") body = viewOverview(d);
@@ -783,21 +798,22 @@ function viewEdit(d) {
 }
 
 function viewBatchEdit(d) {
+  const head = d.kind === "pod" ? "pod" : "container";
   if (S.batchError) {
-    return `<div class="empty">Could not load the pod files.<br>${esc(S.batchError)}</div>`;
+    return `<div class="empty">Could not load the group files.<br>${esc(S.batchError)}</div>`;
   }
   if (!S.batch || S.batch.id !== d.id) {
-    return `<div class="empty">Loading pod files…</div>`;
+    return `<div class="empty">Loading group files…</div>`;
   }
   const files = S.batch.files || [];
-  if (!files.length) return `<div class="empty">This pod has no container files.</div>`;
+  if (!files.length) return `<div class="empty">This group has no other files.</div>`;
   const active = files.find((f) => f.id === S.batchActive) || files[0];
   const dirty = files.filter((f) => (S.batchText[f.id] ?? f.text) !== f.text);
   const readOnly = files.some((f) => !f.writable);
   return `
     <div class="editor-bar">
-      <button class="btn primary" id="b-save">Save all & restart pod</button>
-      <label class="check"><input type="checkbox" id="b-restart" checked> Restart pod once after save</label>
+      <button class="btn primary" id="b-save">Save all & restart</button>
+      <label class="check"><input type="checkbox" id="b-restart" checked> Restart the ${head} once after save</label>
       <button class="btn ghost" id="b-revert">Revert all</button>
       <div class="spacer"></div>
       <span class="hint" id="b-status">${dirty.length} changed · ${files.length} file${files.length === 1 ? "" : "s"}</span>
@@ -809,7 +825,7 @@ function viewBatchEdit(d) {
           const edited = (S.batchText[f.id] ?? f.text) !== f.text;
           return `<button class="bfile ${f.id === active.id ? "active" : ""}" data-file="${esc(f.id)}">
             <span class="bname">${esc(f.id)}</span>
-            <span class="bmeta">${esc(f.pod_file ? "pod file" : f.kind)}${edited ? " · edited" : ""}</span>
+            <span class="bmeta">${esc(f.head ? head + " file" : f.kind)}${edited ? " · edited" : ""}</span>
           </button>`;
         }).join("")}
       </div>
@@ -838,12 +854,12 @@ function renderBatchValidation(validation) {
   return html + `</div>`;
 }
 
-async function loadPodBatch(id) {
+async function loadGroup(id) {
   if (S.batchLoading) return;
   S.batchLoading = true;
   S.batchError = "";
   try {
-    const data = await api(`/api/pod/${encodeURIComponent(id)}`);
+    const data = await api(`/api/group/${encodeURIComponent(id)}`);
     S.batch = data;
     S.batchText = Object.fromEntries((data.files || []).map((f) => [f.id, f.text]));
     S.batchActive = (data.files || [])[0]?.id || null;
@@ -859,7 +875,7 @@ async function loadPodBatch(id) {
 
 function initBatchEditor() {
   if (!S.batch || S.batch.id !== S.detail?.id) {
-    if (!S.batchError) loadPodBatch(S.detail.id);
+    if (!S.batchError) loadGroup(S.detail.id);
     return;
   }
   const ta = $("#b-editor");
@@ -908,12 +924,13 @@ async function saveBatch() {
   const changed = files.filter((f) => (S.batchText[f.id] ?? f.text) !== f.text);
   if (!changed.length) { toast("No changes to save."); return; }
   const restart = $("#b-restart")?.checked ?? true;
-  if (!confirm(`Save ${changed.length} file${changed.length === 1 ? "" : "s"}${restart ? " and restart the pod once" : ""}?`)) return;
+  const head = S.detail?.kind === "pod" ? "pod" : "container";
+  if (!confirm(`Save ${changed.length} file${changed.length === 1 ? "" : "s"}${restart ? ` and restart the ${head} once` : ""}?`)) return;
   const payload = Object.fromEntries(changed.map((f) => [f.id, S.batchText[f.id]]));
   const btn = $("#b-save");
   if (btn) btn.disabled = true;
   try {
-    const r = await request(`/api/pod/${encodeURIComponent(S.detail.id)}`, {
+    const r = await request(`/api/group/${encodeURIComponent(S.detail.id)}`, {
       method: "PUT", body: { files: payload, restart },
     });
     if (r.ok && r.data.ok) {
@@ -921,7 +938,7 @@ async function saveBatch() {
       S.batch = null; S.batchText = {}; S.batchActive = null; S.batchValidation = null; S.dirty = false;
       S.tab = "overview";
       toast(`Saved ${count} file${count === 1 ? "" : "s"}` +
-        (r.data.action ? " and restarted the pod." : (r.data.note ? `; ${r.data.note}.` : ".")), "ok");
+        (r.data.action ? ` and restarted the ${head}.` : (r.data.note ? `; ${r.data.note}.` : ".")), "ok");
       await refresh();
       await loadDetail(S.detail.id);
     } else if (r.data?.validation) {

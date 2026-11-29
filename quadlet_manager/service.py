@@ -283,6 +283,7 @@ class Service:
         containers = self._containers()
         active = [uf for uf in units if not uf.shadowed_by]
         pod_owner = _pod_ownership(active)
+        group_owner = _group_ownership(active)
 
         items = []
         for uf in active:
@@ -307,6 +308,7 @@ class Service:
                 "file": str(uf.path),
                 "unit": uf.unit,
                 "pod": pod_owner.get(uf.path.name),
+                "group": group_owner.get(uf.path.name),
                 "writable": self.config.writable(uf.path),
                 "description": uf.value("Description", "Unit") or "",
                 "image": image,
@@ -372,6 +374,9 @@ class Service:
 
     def unit_detail(self, name: str) -> dict:
         uf = self.find(name)
+        units = [u for u in self.units() if not u.shadowed_by]
+        owner = _group_ownership(units)
+        members = [u.id for u in units if owner.get(u.id) == uf.id]
         status = (
             self.systemd.show([uf.unit]).get(uf.unit, {})
             if self.config.manager_running
@@ -399,6 +404,8 @@ class Service:
             "file": str(uf.path),
             "unit": uf.unit,
             "text": uf.text,
+            "group": owner.get(uf.id),
+            "group_members": members,
             "image": image or "",
             "auto_update": (uf.value("AutoUpdate", "Container") or "").lower() == "registry",
             "container_name": uf.value("ContainerName", "Container") or f"systemd-{uf.name}",
@@ -491,19 +498,28 @@ class Service:
             "status": after,
         }
 
-    def pod_files(self, name: str) -> dict:
-        """Return the pod file and its member container files for batch editing."""
-        pod = self.find(name)
-        if pod.kind != "pod":
-            raise ServiceError("not a pod unit")
+    def _group_members(self, head: quadlets.UnitFile) -> list[quadlets.UnitFile]:
+        """Units listed under a group head, in display order."""
         units = [uf for uf in self.units() if not uf.shadowed_by]
-        owner = _pod_ownership(units)
-        members = [
-            uf for uf in units
-            if uf.kind == "container" and owner.get(uf.id) == pod.id
-        ]
-        members.sort(key=lambda u: u.name)
-        watch = [pod.unit, *[u.unit for u in members]]
+        owner = _group_ownership(units)
+        members = [uf for uf in units if owner.get(uf.id) == head.id]
+        rank = {"container": 0, "kube": 0, "volume": 1, "network": 2}
+        members.sort(key=lambda u: (rank.get(u.kind, 3), u.name))
+        return members
+
+    def group_files(self, name: str) -> dict:
+        """Return a group head and its member files for batch editing.
+
+        A pod group is the pod file plus the containers, volumes and networks
+        grouped under it. A standalone container group is the container plus
+        the storage only it uses. A unit that heads no group is not editable
+        this way, so the caller gets an error rather than a one-file batch.
+        """
+        head = self.find(name)
+        members = self._group_members(head)
+        if head.kind != "pod" and not members:
+            raise ServiceError("not a group unit", 400)
+        watch = [head.unit, *[u.unit for u in members]]
         statuses = (
             self.systemd.show(watch)
             if self.config.manager_running and watch
@@ -526,39 +542,49 @@ class Service:
                     "sub": status.get("SubState", ""),
                 },
                 "update": self.updates.get(uf.id),
-                "pod_file": uf.id == pod.id,
+                "head": uf.id == head.id,
             }
 
         return {
-            "id": pod.id,
-            "name": pod.name,
-            "unit": pod.unit,
-            "files": [entry(pod)] + [entry(uf) for uf in members],
+            "id": head.id,
+            "name": head.name,
+            "kind": head.kind,
+            "unit": head.unit,
+            "files": [entry(head)] + [entry(uf) for uf in members],
         }
 
+    # The endpoint used to be pod-only; keep the name working for callers that
+    # still use it.
+    pod_files = group_files
+
     @serialized
-    def save_pod(self, name: str, files: dict[str, str], restart: bool = True) -> dict:
-        """Validate and write several pod files, then restart the pod once.
+    def save_group(self, name: str, files: dict[str, str], restart: bool = True) -> dict:
+        """Validate and write several group files, then restart the head once.
 
         Every file is validated before anything is written. If systemd rejects
         any generated unit afterwards, all files are restored together, so the
-        pod never ends up with half of an edit.
+        group never ends up with half of an edit.
         """
-        pod = self.find(name)
-        if pod.kind != "pod":
-            raise ServiceError("not a pod unit")
+        head = self.find(name)
         if not files:
             raise ServiceError("no files to save")
-        units = [uf for uf in self.units() if not uf.shadowed_by]
-        owner = _pod_ownership(units)
-        members = {
-            uf.id: uf for uf in units
-            if uf.kind == "container" and owner.get(uf.id) == pod.id
-        }
-        editable = {pod.id: pod, **members}
+        members = {uf.id: uf for uf in self._group_members(head)}
+        if head.kind != "pod" and not members:
+            raise ServiceError("not a group unit", 400)
+        editable = {head.id: head, **members}
         unknown = sorted(set(files) - set(editable))
         if unknown:
-            raise ServiceError(f"not part of {pod.filename}: {', '.join(unknown)}")
+            raise ServiceError(f"not part of the {head.filename} group: {', '.join(unknown)}")
+        # A client may send every file in the group; only the ones that differ
+        # are written, so an untouched file gets no backup and no reload.
+        changed = {fid: text for fid, text in files.items() if text != editable[fid].text}
+        if not changed:
+            return {
+                "ok": True, "stage": "unchanged", "files": [], "validation": {},
+                "reload": {"ok": True, "output": ""}, "action": None,
+                "note": "no file changed",
+            }
+        files = changed
         for fid in files:
             if not self.config.writable(editable[fid].path):
                 raise ServiceError(f"{editable[fid].path} is not writable", 403)
@@ -570,7 +596,7 @@ class Service:
         if any(not result["ok"] for result in validation.values()):
             return {"ok": False, "stage": "validate", "validation": validation}
 
-        watch = list(dict.fromkeys([pod.unit, *[editable[fid].unit for fid in files]]))
+        watch = list(dict.fromkeys([head.unit, *[editable[fid].unit for fid in files]]))
         before = self.systemd.show(watch) if self.config.manager_running else {}
         backups = {}
         for fid, content in files.items():
@@ -604,11 +630,11 @@ class Service:
         action = None
         note = ""
         if restart:
-            if before.get(pod.unit, {}).get("ActiveState") == "active":
-                res = self.systemd.action(pod.unit, "restart")
+            if before.get(head.unit, {}).get("ActiveState") == "active":
+                res = self.systemd.action(head.unit, "restart")
                 action = {"ok": res.ok, "output": res.message}
             else:
-                note = "pod was not running; changes apply on next start"
+                note = "the group was not running; changes apply on next start"
 
         with self.lock:
             for fid in files:
@@ -626,6 +652,8 @@ class Service:
             "action": action,
             "note": note,
         }
+
+    save_pod = save_group
 
     @serialized
     def create_unit(self, name: str, kind: str, content: str) -> dict:
@@ -847,6 +875,41 @@ class Service:
 # -- helpers ----------------------------------------------------------------
 
 
+def _artifact_refs(uf: quadlets.UnitFile) -> set[str]:
+    """Every name a volume or network unit can be referred to by.
+
+    A container points at the unit name, the file name, or the explicit
+    VolumeName=/NetworkName= value, so all three are collected.
+    """
+    refs = {uf.name, uf.path.name}
+    named = uf.value("VolumeName" if uf.kind == "volume" else "NetworkName")
+    if named:
+        refs.add(named)
+    return refs
+
+
+def _artifact_users(units: list[quadlets.UnitFile]) -> dict[str, set[str]]:
+    """Map a Volume=/Network= reference to the units that use it.
+
+    Values are split on the first colon so mount options (:Z, :ro) and driver
+    options do not hide the reference.
+    """
+    users: dict[str, set[str]] = {}
+    for uf in units:
+        if uf.kind == "container":
+            section = "Container"
+        elif uf.kind == "pod":
+            section = "Pod"
+        else:
+            continue
+        for key in ("Volume", "Network"):
+            for value in uf.values(key, section):
+                ref = value.split(":", 1)[0].strip()
+                if ref:
+                    users.setdefault(ref, set()).add(uf.id)
+    return users
+
+
 def _pod_ownership(units: list[quadlets.UnitFile]) -> dict[str, str]:
     """Map unit id to the pod unit it belongs to.
 
@@ -877,31 +940,14 @@ def _pod_ownership(units: list[quadlets.UnitFile]) -> dict[str, str]:
         if owner:
             member[uf.id] = owner
 
-    ref_users: dict[str, set[str]] = {}
-    for uf in units:
-        if uf.kind == "container":
-            section = "Container"
-        elif uf.kind == "pod":
-            section = "Pod"
-        else:
-            continue
-        for key in ("Volume", "Network"):
-            for value in uf.values(key, section):
-                ref = value.split(":", 1)[0].strip()
-                if ref:
-                    ref_users.setdefault(ref, set()).add(uf.id)
-
+    uses = _artifact_users(units)
     pod_ids = {pod.id for pod in pods}
     for uf in units:
         if uf.kind not in ("volume", "network"):
             continue
-        refs = {uf.name, uf.path.name}
-        named = uf.value("VolumeName" if uf.kind == "volume" else "NetworkName")
-        if named:
-            refs.add(named)
         users: set[str] = set()
-        for ref in refs:
-            users |= ref_users.get(ref, set())
+        for ref in _artifact_refs(uf):
+            users |= uses.get(ref, set())
         owners: set[str] = set()
         for user in users:
             owner = member.get(user)
@@ -912,6 +958,31 @@ def _pod_ownership(units: list[quadlets.UnitFile]) -> dict[str, str]:
         if len(owners) == 1:
             member[uf.id] = owners.pop()
 
+    return member
+
+
+def _group_ownership(units: list[quadlets.UnitFile]) -> dict[str, str]:
+    """Map unit id to the group head it is listed under.
+
+    Pods are the first kind of group and _pod_ownership already handles them.
+    What is left is a container outside every pod that is the only user of a
+    volume or network: that container becomes the head of its own group, so a
+    standalone container and its storage are listed together. An artifact used
+    by a pod, or by more than one standalone container, stays at the top level.
+    """
+    member = _pod_ownership(units)
+    pod_ids = {u.id for u in units if u.kind == "pod"}
+    uses = _artifact_users(units)
+    for uf in units:
+        if uf.kind not in ("volume", "network") or uf.id in member:
+            continue
+        users: set[str] = set()
+        for ref in _artifact_refs(uf):
+            users |= uses.get(ref, set())
+        if users & pod_ids or any(user in member for user in users):
+            continue
+        if len(users) == 1:
+            member[uf.id] = users.pop()
     return member
 
 

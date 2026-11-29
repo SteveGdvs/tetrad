@@ -21,6 +21,8 @@ DEFAULT = {
     "media-pod.service": ("active", "running", "success", "0"),
     "media-network.service": ("active", "active", "success", "0"),
     "media-volume.service": ("active", "active", "success", "0"),
+    "postgres-data.service": ("active", "active", "success", "0"),
+    "redis-data.service": ("active", "active", "success", "0"),
     "alice-web.service": ("active", "running", "success", "0"),
     "bob-api.service": ("active", "running", "success", "0"),
     "bob-db.service": ("active", "running", "success", "2"),
@@ -38,6 +40,8 @@ DESCRIPTIONS = {
     "media-pod.service": "Media pod",
     "media-network.service": "media network",
     "media-volume.service": "media volume",
+    "postgres-data.service": "postgres data volume",
+    "redis-data.service": "redis data volume",
 }
 
 

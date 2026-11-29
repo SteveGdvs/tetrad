@@ -206,13 +206,15 @@ updates can use `--update`.
 
 ## Using it
 
-The **Units** tab lists every file, grouped by account and then by kind. Units
-that belong to a pod are nested under it: containers follow `Pod=`, and volumes
-or networks used by exactly one pod are shown beneath it. An artifact used by
-several pods stays in its own kind section. A green dot means the unit is
-active, red means failed. An amber dot on the right means the image has an
-update; on a pod row it means at least one of its containers does. The account
-selector above the list filters it to one account.
+The **Units** tab lists every file, grouped by account. A pod is a group: its
+containers follow `Pod=`, and the volumes and networks it uses are nested
+beneath it. A container outside every pod also becomes a group when it is the
+only user of a volume or network, so a standalone container and its storage are
+listed together. Anything shared by several pods or containers stays in its own
+kind section. A green dot means the unit is active, red means failed. An amber
+dot on the right means the image has an update; on a group row it means the head
+or one of its members does. The account selector above the list filters it to
+one account.
 
 ### Updating a pod
 
@@ -238,27 +240,29 @@ have no pod-level switch, so scheduled automatic updates restart members
 individually. Use the pod action when the containers must switch versions
 together.
 
-### Editing a pod's unit files
+### Editing a group's unit files
 
 **Update pod** only pulls images and restarts; it does not change the unit
 files. To change the files themselves — a new `Image=` tag, environment
-variables, ports, anything — open the pod and use the **Edit all** tab.
+variables, ports, anything — open a group and use the **Edit all** tab. It
+appears on a pod and on a standalone container that owns storage.
 
-It loads the `.pod` file and every container that belongs to it into one
-editor, with a file list on the left. **Save all & restart pod**:
+It loads the group head and every file in the group into one editor, with a
+file list on the left. **Save all & restart**:
 
 1. Validates every changed file and writes nothing unless all of them pass.
-2. Backs up each file, writes them together, and runs one `daemon-reload`.
+2. Backs up each changed file, writes them together, and runs one
+   `daemon-reload`. Files whose text did not change are skipped.
 3. Checks the generated units; if systemd rejects any of them, restores every
-   changed file from its backup, so the pod is never left with half an edit.
-4. Restarts the pod once (unless it was stopped, in which case the changes
+   changed file from its backup, so the group is never left with half an edit.
+4. Restarts the head once (unless it was stopped, in which case the changes
    apply on the next start).
 
 That is the difference between the two actions: **Update pod** keeps the files
 and refreshes the running images, **Edit all** changes the definitions and
 applies them in one restart.
 
-The detail page has four tabs, plus **Edit all** for a pod:
+The detail page has four tabs, plus **Edit all** on a group head:
 
 - **Overview** — image, digests, container state, ports, restart count, and the
   parsed contents of the file. The Auto-update card has an Enable/Disable button
