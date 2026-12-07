@@ -532,3 +532,7 @@ python3 tests/e2e_multi.py http://127.0.0.1:8770
 `tests/fakebin/` contains stand-ins for podman, systemctl and journalctl that
 answer the same commands the app uses. They make it possible to exercise the
 whole interface on a machine without podman.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
