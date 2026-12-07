@@ -517,17 +517,18 @@ class Service:
         warnings = [m for sev, m in issues if sev == "warning"]
 
         generator_failed = bool(generator and not generator["ok"])
-        # A generator that cannot run in isolation (wrong permissions, missing
-        # runtime directories) should not make every save impossible. Only a
-        # rejection that names this file blocks the save.
-        blocks = generator_failed and name in (generator or {}).get("output", "")
-        if blocks:
-            errors.append("quadlet generator rejected the file")
+        problems = (quadlets.generator_errors((generator or {}).get("output", ""))
+                    if generator_failed else {})
+        # Only a complaint that names this file blocks the save. The generator
+        # also prints "Loading source unit file ..." for every file it reads,
+        # even when everything converts, so that line proves nothing.
+        if name in problems:
+            errors.append(f"quadlet generator rejected the file: {problems[name]}")
         elif generator_failed:
-            first = (generator.get("output") or "").strip().splitlines()
+            reason = problems.get("") or ""
             warnings.append(
                 "the quadlet generator could not validate this file in isolation"
-                + (f": {first[0]}" if first else "")
+                + (f": {reason}" if reason else "")
             )
         return {"ok": not errors, "errors": errors, "warnings": warnings, "generator": generator}
 

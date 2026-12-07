@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -13,15 +14,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from quadlet_manager import quadlets
+from quadlet_manager.quadlets import (
+    _refs_in,
+    _referenced_units,
+    generator_errors,
+    validate_with_generator,
+)
 from quadlet_manager.config import Config
 from quadlet_manager.contexts import build_contexts
 from quadlet_manager.manager import Manager
-from quadlet_manager.service import ServiceError, _group_ownership, _pod_ownership
+from quadlet_manager.service import Service, ServiceError, _group_ownership, _pod_ownership
 from quadlet_manager.registry import (
     ImageRef,
     RemoteManifest,
+    TagUpdates,
+    classify_tags,
     load_auth_file,
-    newer_tag,
     parse_challenge,
     parse_image_ref,
     version_key,
@@ -673,6 +681,160 @@ class ReplaceImageLineTests(unittest.TestCase):
     def test_continuation_is_left_alone(self):
         text = "[Container]\nImage=x:1 \\\n  more\n"
         self.assertIsNone(_replace_image_line(text, "x:2"))
+
+
+class ReferenceTests(unittest.TestCase):
+    """The generator needs the files a unit names, not just the unit."""
+
+    def test_pod_and_volume_are_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.pod").write_text("[Pod]\nPodName=app\n", encoding="utf-8")
+            (root / "app.volume").write_text("[Volume]\n", encoding="utf-8")
+            config = Config(quadlet_dirs=[root])
+            text = "[Container]\nImage=nginx\nPod=app.pod\nVolume=app.volume:/data\n"
+            found = {p.name for p in _referenced_units(config, text)}
+            self.assertEqual(found, {"app.pod", "app.volume"})
+
+    def test_references_are_followed_transitively(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.pod").write_text("[Pod]\nNetwork=app.network\n", encoding="utf-8")
+            (root / "app.network").write_text("[Network]\n", encoding="utf-8")
+            config = Config(quadlet_dirs=[root])
+            found = {p.name for p in _referenced_units(config, "[Container]\nPod=app.pod\n")}
+            self.assertEqual(found, {"app.pod", "app.network"})
+
+    def test_plain_images_and_paths_are_not_files(self):
+        text = ("[Container]\nImage=ghcr.io/x/y:1.2\nVolume=/host/path:/data\n"
+                "Network=host\nPublishPort=8080:80\n")
+        self.assertEqual(_refs_in(text), [])
+
+    def test_missing_reference_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(quadlet_dirs=[Path(tmp)])
+            self.assertEqual(_referenced_units(config, "[Container]\nPod=gone.pod\n"), [])
+
+    def test_reference_in_a_subdirectory_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "authentik").mkdir()
+            (root / "authentik" / "app.pod").write_text("[Pod]\n", encoding="utf-8")
+            config = Config(quadlet_dirs=[root])
+            found = [p.name for p in _referenced_units(config, "[Container]\nPod=app.pod\n")]
+            self.assertEqual(found, ["app.pod"])
+
+
+FAKE_GENERATOR = '''
+import os, sys
+from pathlib import Path
+
+root = Path(os.environ["QUADLET_UNIT_DIRS"])
+status = 0
+for unit in sorted(root.glob("*.container")):
+    print(f'quadlet-generator[{os.getpid()}]: Loading source unit file {unit}', file=sys.stderr)
+    for line in unit.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("Pod="):
+            continue
+        pod = line.split("=", 1)[1].strip()
+        if pod and not (root / pod).exists():
+            print(f'quadlet-generator[{os.getpid()}]: converting "{unit.name}": pod {pod} not found',
+                  file=sys.stderr)
+            status = 1
+broken = os.environ.get("FAKE_GENERATOR_FAIL")
+if broken:
+    print(f'quadlet-generator[{os.getpid()}]: converting "{broken}": unsupported key', file=sys.stderr)
+    status = 1
+if status == 0:
+    print("# generated")
+sys.exit(status)
+'''
+
+
+class GeneratorParseTests(unittest.TestCase):
+    """Only a "converting" line is a complaint; loading lines are noise."""
+
+    def test_loading_lines_are_not_complaints(self):
+        output = ('quadlet-generator[42]: Loading source unit file /tmp/x/web.container\n'
+                  '---web.service---\n[Service]\n')
+        self.assertEqual(generator_errors(output), {})
+
+    def test_converting_line_is_the_complaint(self):
+        output = ('quadlet-generator[42]: Loading source unit file /tmp/x/web.container\n'
+                  'quadlet-generator[42]: converting "web.container": unsupported key \'jImage\'\n'
+                  'quadlet-generator[42]: processing encountered some errors\n')
+        self.assertEqual(generator_errors(output),
+                         {"web.container": "unsupported key 'jImage'"})
+
+    def test_unattributed_error_is_kept(self):
+        self.assertEqual(generator_errors("Error: cannot write to /run\n"),
+                         {"": "Error: cannot write to /run"})
+
+
+def fake_quadlet_config(root: Path, fail: str = "") -> Config:
+    """A config whose quadlet generator is the stand-in above."""
+    (root / "fake_generator.py").write_text(FAKE_GENERATOR, encoding="utf-8")
+    if os.name == "nt":
+        binary = root / "fake-quadlet.bat"
+        binary.write_text(f'@echo off\r\n"{sys.executable}" "%~dp0fake_generator.py" %*\r\n',
+                          encoding="utf-8")
+    else:
+        binary = root / "fake-quadlet"
+        binary.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{root}/fake_generator.py" "$@"\n',
+                          encoding="utf-8")
+        binary.chmod(0o755)
+    return Config(quadlet_dirs=[root], quadlet_bin=str(binary),
+                  env={"FAKE_GENERATOR_FAIL": fail} if fail else {})
+
+
+class GeneratorIsolationTests(unittest.TestCase):
+    """A pod member validates inside the temp dir that holds its pod file."""
+
+    def _config(self, root: Path) -> Config:
+        return fake_quadlet_config(root)
+
+    def test_pod_member_passes_when_the_pod_is_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.pod").write_text("[Pod]\nPodName=app\n", encoding="utf-8")
+            config = self._config(root)
+            result = validate_with_generator(
+                config, "[Container]\nImage=nginx\nPod=app.pod\n", "web.container")
+            self.assertIsNotNone(result)
+            result = result or {}
+            self.assertTrue(result["ok"], result["output"])
+
+    def test_missing_pod_is_still_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._config(Path(tmp))
+            result = validate_with_generator(
+                config, "[Container]\nImage=nginx\nPod=app.pod\n", "web.container")
+            self.assertIsNotNone(result)
+            result = result or {}
+            self.assertFalse(result["ok"])
+            self.assertIn("web.container", result["output"])
+
+
+class ServiceValidationTests(unittest.TestCase):
+    """A failed generator blocks only when it complains about this file."""
+
+    def _validate(self, root: Path, fail: str = ""):
+        service = Service(fake_quadlet_config(root, fail=fail))
+        return service.validate("web.container", "[Container]\nImage=nginx\nPod=app.pod\n")
+
+    def test_named_complaint_blocks_the_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._validate(Path(tmp))  # the pod file is absent
+            self.assertFalse(result["ok"])
+            self.assertIn("pod app.pod not found", result["errors"][0])
+
+    def test_complaint_about_another_file_only_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.pod").write_text("[Pod]\nPodName=app\n", encoding="utf-8")
+            result = self._validate(root, fail="app.pod")
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(any("could not validate" in w for w in result["warnings"]), result)
 
 
 if __name__ == "__main__":

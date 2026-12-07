@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -550,6 +551,101 @@ def template(kind: str, name: str) -> str:
 # --- generator validation --------------------------------------------------
 
 
+QUADLET_REF_KEYS = ("Pod", "Network", "Image", "Build", "Volume")
+REFERENCE_SUFFIXES = (".pod", ".network", ".volume", ".image", ".build")
+
+
+def _refs_in(text: str) -> list[str]:
+    """File names a unit body points at, such as ``authentik.pod``."""
+    names: list[str] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")) or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        if key.strip() not in QUADLET_REF_KEYS:
+            continue
+        value = value.strip().strip('"')
+        # A volume is `name.volume:/container/path`; a network can carry
+        # `:alias=` options. The file name is the part before the first colon.
+        candidate = value.split(":", 1)[0].strip()
+        if not candidate or "/" in candidate:
+            continue
+        if candidate.endswith(REFERENCE_SUFFIXES):
+            names.append(candidate)
+    return names
+
+
+def _referenced_units(config: Config, text: str) -> list[Path]:
+    """Quadlet files this unit names, so the generator can resolve them.
+
+    The generator is run against a temporary directory that holds only the
+    edited file. A container that joins a pod, or mounts a quadlet volume,
+    names a file that is not in that directory, and the generator rejects the
+    unit over a dependency that does exist on the host. Copying the referenced
+    files in makes the isolated run match the real directory.
+    """
+    found: list[Path] = []
+    seen: set[str] = set()
+    pending = [text]
+    while pending:
+        for name in _refs_in(pending.pop()):
+            if name in seen:
+                continue
+            seen.add(name)
+            for directory in config.quadlet_dirs:
+                path = Path(directory) / name
+                if not path.is_file():
+                    # Quadlet's own search is recursive, so a pod file can sit
+                    # in a subdirectory of the quadlet root.
+                    nested = sorted(Path(directory).rglob(name)) if Path(directory).is_dir() else []
+                    path = nested[0] if nested else path
+                if not path.is_file():
+                    continue
+                found.append(path)
+                try:
+                    pending.append(path.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    pass
+                break
+    return found
+
+
+GENERATOR_NOISE = ("loading source unit file", "processing encountered some errors")
+
+
+def generator_errors(output: str) -> dict[str, str]:
+    """Complaints from a quadlet generator run, keyed by file name.
+
+    The generator logs a ``Loading source unit file`` line for every file it
+    reads, even when everything converts, so those lines say nothing about a
+    failure. What matters is ``converting "<file>": <why>``; anything else that
+    is not a generated-unit dump is kept under the empty key.
+    """
+    problems: dict[str, str] = {}
+    scraps: list[str] = []
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if any(noise in line.lower() for noise in GENERATOR_NOISE):
+            continue
+        # Drop the systemd log prefix: "quadlet-generator[123]: ".
+        line = re.sub(r"^[A-Za-z0-9_.-]+\[\d+\]:\s*", "", line)
+        match = re.match(r'converting "([^"]+)":\s*(.*)$', line)
+        if match:
+            problems[match.group(1)] = match.group(2).strip() or "rejected"
+            continue
+        if line.startswith("---") and line.endswith("---"):
+            continue  # the generated unit that follows a success
+        if any(word in line.lower() for word in
+               ("error", "invalid", "unsupported", "failed", "cannot", "not found", "unknown")):
+            scraps.append(line)
+    if scraps and "" not in problems:
+        problems[""] = scraps[-1]
+    return problems
+
+
 def find_quadlet_bin(config: Config) -> str | None:
     if config.quadlet_bin:
         return config.quadlet_bin if Path(config.quadlet_bin).exists() else shutil.which(config.quadlet_bin)
@@ -581,6 +677,14 @@ def validate_with_generator(config: Config, text: str, filename: str) -> dict | 
             # temporary directory and the candidate file.
             os.chmod(tmp, 0o755)
             os.chmod(path, 0o644)
+        # A pod member or a quadlet volume is validated next to the files it
+        # names, otherwise the generator rejects it over a missing dependency.
+        for extra in _referenced_units(config, text):
+            if extra.name == filename:
+                continue
+            shutil.copy2(extra, Path(tmp) / extra.name)
+            if config.run_as:
+                os.chmod(Path(tmp) / extra.name, 0o644)
         env = config.run_env()
         env["QUADLET_UNIT_DIRS"] = tmp
         argv = [*config.run_as, binary, "-dryrun"]
@@ -593,6 +697,8 @@ def validate_with_generator(config: Config, text: str, filename: str) -> dict | 
         except (OSError, subprocess.SubprocessError) as exc:
             return None
         output = (proc.stdout or "") + (proc.stderr or "")
+        # The temp directory is noise in a message shown next to the editor.
+        output = output.replace(tmp + os.sep, "").replace(tmp + "/", "")
         if proc.returncode == 0 and not output.strip():
             # Generator did not see our file; unusable in this environment.
             return None
