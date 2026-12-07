@@ -159,12 +159,22 @@ class Manager:
         self._timer_cache = (0.0, {})
         return self.check_status()
 
-    def outdated(self) -> list[tuple[str, str]]:
+    def outdated(self, include_major: bool = False) -> list[tuple[str, str]]:
+        """Units a bulk update may move without crossing a major version.
+
+        A major upgrade is a decision, not a bulk action: it is left for the
+        user to name the tag explicitly. ``include_major`` opts back in.
+        """
         found: list[tuple[str, str]] = []
         for ctx_id, service in self.services.items():
             for filename, entry in service.updates.items():
-                if entry.get("state") == "update-available":
-                    found.append((ctx_id, filename))
+                if entry.get("state") != "update-available":
+                    continue
+                if not include_major and not (
+                    entry.get("updates", {}).get("safe") or entry.get("digest_moved")
+                ):
+                    continue
+                found.append((ctx_id, filename))
         return sorted(found)
 
     # -- unit operations ----------------------------------------------------

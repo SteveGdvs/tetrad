@@ -123,52 +123,183 @@ def _pad(core: tuple[int, ...], width: int) -> tuple[int, ...]:
     return core + (0,) * (width - len(core))
 
 
-def newer_tag(current: str, tags: list[str]) -> tuple[str, str]:
-    """Find the newest tag that follows the version pattern of ``current``.
+PRERELEASE_RE = re.compile(
+    r"(?:^|[-_.])(?:rc|alpha|beta|dev|pre|preview|snapshot|nightly)[-_.]?\d*$", re.I
+)
 
-    Returns ``(best, latest)``. ``best`` is the highest tag in the same series
-    as ``current``: same number of components, same leading components and the
-    same suffix, so the move stays a drop-in patch bump. ``latest`` is the
-    highest plain version tag in the repository, ignoring prerelease and
-    variant suffixes such as ``-rc1`` or ``-distroless``. Either value is an
-    empty string when nothing newer exists.
+
+@dataclass(frozen=True)
+class TagUpdates:
+    """Newer tags for one image, split by how large a jump each one is.
+
+    ``patch`` stays inside the current major.minor, ``minor`` moves the minor
+    component, ``major`` crosses the major component. A candidate must keep the
+    current suffix, so variant lines never mix. ``prerelease`` is reported but
+    never offered as an update.
+
+    ``level`` names the largest step on offer, so a unit with both ``0.10.6``
+    and ``0.11.0`` reads as a minor update. ``recommended`` is the tag a
+    one-click update moves to: the newest one that stays on the current major
+    version, so a big jump never happens by accident.
     """
-    base = version_key(current)
-    if base is None:
-        return "", ""
-    core, suffix = base
-    # A single number is a rolling major stream (postgres:17), where the tag
-    # itself moves and the digest comparison already covers it. Offering "18"
-    # as a patch update would be a major upgrade, so say nothing.
-    if len(core) < 2:
-        return "", ""
-    parsed = [(tag, version_key(tag)) for tag in tags]
-    parsed = [(tag, key) for tag, key in parsed if key is not None]
-    width = max([len(core)] + [len(key[0]) for _tag, key in parsed])
-    best, best_core = "", None
-    latest, latest_core = "", None
-    for tag, key in parsed:
-        candidate, cand_suffix = key
-        if tag == current:
+
+    current: str = ""
+    patch: str = ""
+    minor: str = ""
+    major: str = ""
+    newest: str = ""
+    prerelease: str = ""
+
+    @property
+    def any(self) -> bool:
+        return bool(self.patch or self.minor or self.major)
+
+    @staticmethod
+    def _higher(left: str, right: str) -> str:
+        """The higher of two tags by version, tolerating a missing one."""
+        if not left:
+            return right
+        if not right:
+            return left
+        a, b = version_key(left), version_key(right)
+        if a is None or b is None:
+            return left
+        pad = max(len(a[0]), len(b[0]))
+        return left if _pad(a[0], pad) >= _pad(b[0], pad) else right
+
+    @property
+    def level(self) -> str:
+        """The largest step on offer: major, then minor, then patch."""
+        for name in ("major", "minor", "patch"):
+            if getattr(self, name):
+                return name
+        return ""
+
+    @property
+    def safe(self) -> str:
+        """The newest tag that stays on the current major version."""
+        return self._higher(self.patch, self.minor)
+
+    @property
+    def recommended(self) -> str:
+        """The tag a one-click update moves to: the newest safe one."""
+        return self.safe or self.major
+
+    @property
+    def recommended_level(self) -> str:
+        """The step size of ``recommended``, so a label matches the button.
+
+        ``level`` names the biggest step on offer, which can be larger than the
+        one a click would take: postgres 17.11 has a minor ``17.12`` and a major
+        ``19.0``, so ``level`` is ``major`` while the button moves to the minor.
+        """
+        target = self.recommended
+        if not target:
+            return ""
+        for name in ("patch", "minor", "major"):
+            if getattr(self, name) == target:
+                return name
+        return ""
+
+    def as_dict(self) -> dict:
+        return {
+            "patch": self.patch,
+            "minor": self.minor,
+            "major": self.major,
+            "newest": self.newest,
+            "prerelease": self.prerelease,
+            "level": self.level,
+            "recommended": self.recommended,
+            "recommended_level": self.recommended_level,
+            "safe": self.safe,
+        }
+
+
+def _is_prerelease(suffix: str) -> bool:
+    return bool(PRERELEASE_RE.search(suffix or ""))
+
+
+def classify_tags(current: str, tags: list[str]) -> TagUpdates:
+    """Sort a repository's tags into patch, minor and major candidates.
+
+    ``2026.8.4`` against ``2026.8.7`` is a patch; ``0.9.5-omnibus`` against
+    ``0.10.0-omnibus`` is a minor; ``17.11-alpine`` against ``19.0-alpine`` is a
+    major. A candidate must keep the current suffix, so ``3.41.4-rc2`` is never
+    offered to ``3.41.3`` and ``-alpine`` never mixes with ``-omnibus``. A
+    rolling major tag (``17``) only looks at the same number of components, so
+    ``17`` -> ``18`` is a major while ``17`` -> ``17.2`` is ignored: that would
+    pin a rolling tag to one patch release.
+    """
+    key = version_key(current)
+    if key is None:
+        return TagUpdates(current=current)
+    core, suffix = key
+    width = len(core)
+    best: dict[str, str] = {"patch": "", "minor": "", "major": ""}
+    best_core: dict[str, tuple[int, ...] | None] = {"patch": None, "minor": None, "major": None}
+    newest, newest_core = "", None
+    prerelease, prerelease_core = "", None
+
+    for tag in tags:
+        candidate = version_key(tag)
+        if candidate is None or tag == current:
             continue
-        if len(core) == 2:
-            # major.minor: the patch level lives in a longer tag (1.27 -> 1.27.4),
-            # while 1.31 is a minor bump and not a drop-in replacement.
-            same_patch = False
+        cand_core, cand_suffix = candidate
+        if not cand_suffix.startswith(suffix):
+            continue
+        remainder = cand_suffix[len(suffix):]
+        pad = max(width, len(cand_core))
+        mine, theirs = _pad(core, pad), _pad(cand_core, pad)
+        if theirs <= mine:
+            continue
+        if _is_prerelease(remainder):
+            # Only mention a prerelease inside the line the image runs now:
+            # 3.41.4-rc2 belongs to 3.41.3, 12.0-rc1 does not belong to 10.10.3.
+            if len(cand_core) >= 2 and cand_core[:2] == core[:2]:
+                if prerelease_core is None or theirs > prerelease_core:
+                    prerelease, prerelease_core = tag, theirs
+            continue
+        if remainder:
+            continue  # a different variant of the same image
+        # A tag with more components is a precise version of the same line only
+        # when it extends the current core (1.27 -> 1.27.5). A tag with fewer
+        # components is an alias or a build id (grafana's 9799770991), so it is
+        # ignored rather than read as a version jump.
+        if width < 2:
+            if len(cand_core) != width:
+                continue
+            level = "major" if cand_core[0] > core[0] else ""
+        elif len(cand_core) == width:
+            if cand_core[0] > core[0]:
+                level = "major"
+            elif cand_core[0] == core[0] and cand_core[1] > core[1]:
+                level = "minor"
+            elif cand_core[0] == core[0] and cand_core[1] == core[1]:
+                level = "patch"
+            else:
+                level = ""
+        elif len(cand_core) > width and cand_core[:width] == core:
+            level = "patch"
         else:
-            same_patch = len(candidate) == len(core) and candidate[:-1] == core[:-1]
-        longer_patch = len(candidate) > len(core) and candidate[:len(core)] == core
-        if cand_suffix == suffix and (same_patch or longer_patch):
-            if best_core is None or _pad(candidate, width) > _pad(best_core, width):
-                best, best_core = tag, candidate
-        if not cand_suffix and len(candidate) >= 2:
-            if latest_core is None or _pad(candidate, width) > _pad(latest_core, width):
-                latest, latest_core = tag, candidate
-    if best_core is not None and _pad(best_core, width) <= _pad(core, width):
-        best = ""
-    if latest_core is not None and _pad(latest_core, width) <= _pad(core, width):
-        latest = ""
-    return best, latest
+            continue
+        if newest_core is None or theirs > newest_core:
+            newest, newest_core = tag, theirs
+        if level:
+            previous = best_core[level]
+            if previous is None or theirs > previous:
+                best[level], best_core[level] = tag, theirs
+
+    return TagUpdates(current=current, newest=newest, prerelease=prerelease, **best)
+
+
+def newer_tag(current: str, tags: list[str]) -> tuple[str, str]:
+    """Deprecated pair form: ``(recommended, newest)``.
+
+    Kept for callers that only need one tag; ``classify_tags`` reports the
+    patch, minor and major candidates separately.
+    """
+    found = classify_tags(current, tags)
+    return found.recommended, found.newest
 
 
 def with_tag(image: str, tag: str) -> str:

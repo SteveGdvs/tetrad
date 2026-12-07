@@ -107,13 +107,16 @@ def cmd_list(args: argparse.Namespace) -> int:
     print(f"scope: {state['scope']}   podman: {state['version'] or 'not found'}   "
           f"accounts: {len(state['contexts'])}")
     print()
-    print(f"{'ACCOUNT':12} {'FILE':30} {'KIND':10} {'STATE':10} {'UPD':18} IMAGE")
+    print(f"{'ACCOUNT':12} {'FILE':30} {'KIND':10} {'STATE':10} {'UPD':22} IMAGE")
     for unit in state["units"]:
         update = unit.get("update") or {}
         filename = unit["id"].split(":", 1)[-1]
-        print(f"{unit.get('context_label', 'system')[:12]:12} {filename[:30]:30} "
+        label = update.get("state") or "-"
+        if label == "update-available":
+            label = f"update:{update.get('level') or 'republished'}"
+        print(f"{unit['context_label'][:12]:12} {filename[:30]:30} "
               f"{unit['kind']:10} {(unit['status'].get('active') or '-'):10} "
-              f"{(update.get('state') or '-'):18} {unit['image'] or '-'}")
+              f"{label[:22]:22} {unit['image']}")
     summary = state["summary"]
     print()
     print(f"{summary['total']} units, {summary['running']} active, "
@@ -128,10 +131,18 @@ def cmd_check(args: argparse.Namespace) -> int:
     for ctx in manager.contexts:
         service = manager.services[ctx.id]
         for filename, entry in sorted(service.updates.items()):
+            tags = entry.get("updates") or {}
             rows.append({
                 "account": ctx.label,
                 "unit": filename,
                 "state": entry.get("state", ""),
+                "level": entry.get("level", ""),
+                "patch": tags.get("patch", ""),
+                "minor": tags.get("minor", ""),
+                "major": tags.get("major", ""),
+                "newest": tags.get("newest", ""),
+                "prerelease": tags.get("prerelease", ""),
+                "digest_moved": bool(entry.get("digest_moved")),
                 "local": (entry.get("local_digest") or (entry.get("local") or [""])[0]).split(":")[-1][:12],
                 "remote": (entry.get("remote") or "").split(":")[-1][:12],
                 "image": entry.get("image", ""),
@@ -140,19 +151,28 @@ def cmd_check(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(rows, indent=2))
     else:
-        widths = (12, 24, 18, 13, 13)
+        widths = (12, 24, 16, 13, 13)
         print(f"{'ACCOUNT':{widths[0]}} {'UNIT':{widths[1]}} {'STATE':{widths[2]}} "
-              f"{'LOCAL':{widths[3]}} {'REMOTE':{widths[4]}} IMAGE")
+              f"{'LOCAL':{widths[3]}} {'REMOTE':{widths[4]}} AVAILABLE")
         for row in rows:
+            parts = [f"{level} {row[level]}" for level in ("patch", "minor", "major") if row[level]]
+            if row["digest_moved"]:
+                parts.append("republished")
+            targets = ", ".join(parts)
             print(f"{row['account'][:widths[0]]:{widths[0]}} {row['unit'][:widths[1]]:{widths[1]}} "
-                  f"{row['state']:{widths[2]}} {row['local']:{widths[3]}} "
-                  f"{row['remote']:{widths[4]}} {row['image']}")
+                  f"{row['state'][:widths[2]]:{widths[2]}} {row['local']:{widths[3]}} "
+                  f"{row['remote']:{widths[4]}} {targets or row['image']}")
             if row["error"] and row["state"] not in ("up-to-date", "not-pulled"):
                 print(f"{'':{widths[0] + widths[1] + 1}} {row['error']}")
+            if row["prerelease"]:
+                print(f"{'':{widths[0] + widths[1] + 1}} prerelease {row['prerelease']} not offered")
     updates = [r for r in rows if r["state"] == "update-available"]
+    by_level = {level: sum(1 for r in updates if r["level"] == level) for level in ("patch", "minor", "major", "digest")}
     print()
-    print(f"{len(updates)} update(s) available, "
-          f"{sum(1 for r in rows if r['state'] == 'up-to-date')} up to date, "
+    print(f"{len(updates)} update(s) available"
+          + (f" ({by_level['patch']} patch, {by_level['minor']} minor, "
+             f"{by_level['major']} major, {by_level['digest']} republished)" if updates else "")
+          + f", {sum(1 for r in rows if r['state'] == 'up-to-date')} up to date, "
           f"{sum(1 for r in rows if r['state'] in ('error', 'unknown'))} unknown")
     if updates and args.fail_on_updates:
         return 1

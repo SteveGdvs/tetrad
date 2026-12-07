@@ -20,7 +20,8 @@ works on a stock Debian install with podman and python3.
   resolved to the manifest for the local platform before comparing.
 - Reads the registry's tag list as well, so a new version published under a new
   tag is found even when the old tag was left untouched (`2026.8.4` stays
-  `2026.8.4` while `2026.8.7` appears beside it).
+  `2026.8.4` while `2026.8.7` appears beside it). Tags are sorted into patch,
+  minor and major updates, and prereleases are reported without being offered.
 - Rewrites `Image=` in the unit file when the update moves to a new tag, after
   backing the file up.
 - Flags images that are pinned by digest, built locally (`localhost/...`), or
@@ -288,14 +289,35 @@ The detail page has four tabs, plus **Edit all** on a group head:
 - **Generated unit** — the file quadlet wrote to `/run/systemd/generator`.
 - **Logs** — the last 300 journal lines, with a refresh button.
 
-The **Updates** tab shows the image comparison for every container unit, with a
-short digest for the installed and registry versions. When a newer tag exists in
-the same series, the row shows the move (`:2026.8.4 → :2026.8.7`) and the button
-reads **Update to 2026.8.7**; applying it pulls the image and rewrites `Image=`
-in the unit file. **Update** runs `podman pull` and then `systemctl restart`.
-**Update all** does the same for every unit that has an update, one at a time.
-The tab also shows whether `podman-auto-update.timer` is active and can run
-`podman auto-update --dry-run` to see what podman itself would do.
+The **Updates** tab is the reference for what is available. Every container unit
+gets a row, and the registry's tags are sorted into three sizes of change:
+
+- **patch** stays inside the current major.minor (`2026.8.4 → 2026.8.7`,
+  `1.19.0 → 1.19.1`),
+- **minor** moves the minor number (`0.10.4 → 0.11.0`, `17.11-alpine →
+  17.12-alpine`),
+- **major** crosses the first number (`17.11-alpine → 19.0-alpine`).
+
+The row shows one chip per size that exists, so a unit with both `0.10.6` and
+`0.11.0` published shows both. Containers that share a pod are grouped under
+one header with an **Update pod** button: it pulls every member image first,
+then rewrites the files and restarts the pod once. The status column names the
+step a click would take. **Update** pulls that tag, rewrites `Image=` in the
+unit file (after a backup) and restarts the unit. A single-unit update targets
+the newest tag that stays on the current major version, so a major jump only
+happens when you click its chip.
+
+Prereleases are listed for information but never offered: a `3.41.4-rc2` beside
+`3.41.3` shows as "prerelease 3.41.4-rc2 — not offered". Variants are kept
+apart, so an `-alpine` image is never moved to an `-omnibus` tag. When the tag
+itself has not moved but the registry digest has, the row says **republished**
+and the button re-pulls the same tag.
+
+**Update all** applies every patch and minor update, one unit at a time (pods
+are pulled as a group and restarted once) and leaves major updates for you to
+pick from the table. The tab also shows whether `podman-auto-update.timer` is
+active and can run `podman auto-update --dry-run` to see what podman itself
+would do.
 
 ## Managing every account
 
@@ -358,16 +380,28 @@ For each `Image=` reference the manager:
    compares that digest too. This avoids false "update available" reports when
    podman stored the platform manifest digest rather than the index digest.
 4. Asks the registry for the tags it publishes (`GET /v2/<repo>/tags/list`, following
-   the pagination links) and compares the numbers when the current tag looks
-   like a version. A tag with three or more parts (`2026.8.4`) is treated as a
-   pinned patch, so `2026.8.7` is offered as a same-series update while
-   prereleases (`2026.8.7-rc1`) and variants (`-alpine`) are ignored. A tag with
-   two parts (`1.27`) is a rolling minor, so its next patch (`1.27.5`) is
-   offered. A single number (`17`) is a rolling major and is left to the digest
-   comparison, which already follows it.
-5. Reports both the same-series tag and, where it differs, the newest plain
-   version tag in the repository, so you can see that a newer series exists
-   without being pushed onto it.
+   the pagination links). Tags are the primary signal, because a registry usually
+   publishes a new version under a new tag and leaves the old one in place: the
+   digest for `2026.8.4` can stay valid while `2026.8.7` appears beside it.
+   Tags that do not start with a number (`latest`, `edge`) are ignored, and a
+   candidate must keep the current suffix, so `-alpine` never mixes with
+   `-omnibus`.
+5. Sorts the version-like tags by how far they move the number:
+   - same number of parts, a bigger first part is **major**, a bigger second
+     part is **minor**, otherwise **patch** (`2026.8.4 → 2026.8.7`);
+   - more parts that extend the current number is **patch** (`1.27 → 1.27.5`);
+   - fewer parts are treated as aliases or build ids (`grafana` publishes a
+     `9799770991` tag) and ignored, so they are never read as a jump;
+   - a single-number rolling tag (`17`) only compares against other
+     single-number tags, so `17 → 18` is a major while `17 → 17.2` is ignored.
+
+   A prerelease only counts inside the line the image runs now: `3.41.4-rc2`
+   belongs to `3.41.3`, while `12.0-rc1` says nothing about `10.10.3`. It is
+   reported but never offered as an update.
+6. Keeps the newest tag per size, and reports the newest plain version tag
+   overall as well, so the row can show that a bigger jump exists without
+   pushing you onto it. The digest comparison above remains the fallback for
+   non-version tags and for a tag that was republished under the same name.
 
 Credentials are read from the usual podman auth files (`$REGISTRY_AUTH_FILE`,
 `$XDG_RUNTIME_DIR/containers/auth.json`, `~/.config/containers/auth.json`,

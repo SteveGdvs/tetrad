@@ -16,9 +16,10 @@ from .config import Config, UNIT_SUFFIX
 from .registry import (
     RegistryClient,
     RegistryError,
+    TagUpdates,
     auth_file_candidates,
+    classify_tags,
     load_auth_file,
-    newer_tag,
     parse_image_ref,
     version_key,
     with_tag,
@@ -222,6 +223,12 @@ class Service:
             "remote": "",
             "platform": "",
             "tag": "",
+            "level": "",
+            "digest_moved": False,
+            "updates": {
+                "patch": "", "minor": "", "major": "",
+                "newest": "", "prerelease": "", "level": "", "recommended": "",
+            },
             "newer_tag": "",
             "latest_tag": "",
             "checked_at": now_iso(),
@@ -278,52 +285,61 @@ class Service:
             return base
 
         base["remote"] = manifest.digest
-        if manifest.digest in local.digests:
-            state = "up-to-date"
-        else:
+        moved = manifest.digest not in local.digests
+        unresolved = False
+        if moved:
             platform_digest = manifest.platform_digest(
                 local.arch or "amd64", local.os or "linux", local.variant
             )
             if platform_digest:
                 base["platform"] = platform_digest
-                state = "up-to-date" if platform_digest in local.digests else "update-available"
+                moved = platform_digest not in local.digests
             elif manifest.is_index:
-                state = "unknown"
+                unresolved = True
                 base["error"] = f"no {local.os}/{local.arch} image in remote index"
-            else:
-                state = "update-available"
+        base["digest_moved"] = moved
 
-        # A registry can publish a new tag instead of moving the one in the unit
-        # file, so a matching digest for the current tag does not mean the unit
-        # is current: 2026.8.4 stays 2026.8.4 while 2026.8.7 appears beside it.
-        # Ask for the tag list and compare versions when the tag looks like one.
+        # Tags are the primary signal. A registry usually publishes a new
+        # version under a new tag and leaves the old one in place, so a
+        # matching digest for the current tag proves very little: 2026.8.4
+        # stays valid while 2026.8.7 appears beside it. Sort the candidates
+        # into patch, minor and major so the tab can say how big the jump is.
+        found = self._tag_updates(ref)
         base["tag"] = ref.tag or ""
-        newer, latest = self._tag_update(ref)
-        base["newer_tag"] = newer
-        base["latest_tag"] = latest
-        if newer and newer != ref.tag:
-            state = "update-available"
-        base["state"] = state
+        base["updates"] = found.as_dict()
+        base["newer_tag"] = found.recommended  # kept for older clients
+        base["latest_tag"] = found.newest
+        if found.any:
+            base["level"] = found.level
+            base["state"] = "update-available"
+        elif moved:
+            base["level"] = "digest"
+            base["state"] = "update-available"
+        elif unresolved:
+            base["state"] = "unknown"
+        else:
+            base["state"] = "up-to-date"
         return base
 
-    def _tag_update(self, ref) -> tuple[str, str]:
-        """Return (newer, latest) tags for a version-like reference.
+    def _tag_updates(self, ref) -> TagUpdates:
+        """Classify the registry's tags for a version-like reference.
 
-        An empty pair means "nothing to say": the tag is not a version, the
+        An empty result means "nothing to say": the tag is not a version, the
         registry could not be asked, or no newer tag exists. A failure here is
-        recorded but never turns a good digest comparison into an error.
+        logged but never turns a good digest comparison into an error.
         """
+        blank = TagUpdates(current=ref.tag or "")
         if not version_key(ref.tag or ""):
-            return "", ""
+            return blank
         try:
             tags = self.registry.tags(ref)
         except RegistryError as exc:
             log.info("tag list for %s unavailable: %s", ref, exc)
-            return "", ""
+            return blank
         except Exception as exc:  # a broken socket must not blank the digest result
             log.info("tag list for %s failed: %s", ref, exc)
-            return "", ""
-        return newer_tag(ref.tag, tags)
+            return blank
+        return classify_tags(ref.tag or "", tags)
 
     # -- payloads -----------------------------------------------------------
 
@@ -397,7 +413,10 @@ class Service:
 
     @staticmethod
     def summarise(items: list[dict]) -> dict:
-        summary = {"total": 0, "running": 0, "failed": 0, "updates": 0, "unknown": 0}
+        summary = {
+            "total": 0, "running": 0, "failed": 0, "updates": 0, "unknown": 0,
+            "patch": 0, "minor": 0, "major": 0, "republished": 0,
+        }
         for item in items:
             status = item.get("status") or {}
             update = item.get("update") or {}
@@ -408,6 +427,8 @@ class Service:
                 summary["failed"] += 1
             if update.get("state") == "update-available":
                 summary["updates"] += 1
+                level = update.get("level") or "republished"
+                summary[level] = summary.get(level, 0) + 1
             elif update.get("state") in ("unknown", "error"):
                 summary["unknown"] += 1
         return summary
@@ -854,14 +875,20 @@ class Service:
             "update": entry,
         }
 
-    def _newer_tag(self, uf: quadlets.UnitFile, ref) -> str:
-        """Return the tag to move to, or "" when the unit is already current."""
+    def _newer_tag(self, uf: quadlets.UnitFile, ref, safe: bool = True) -> str:
+        """Return the tag to move to, or "" when the unit is current.
+
+        Automatic moves stay on the current major version: crossing a major is
+        a decision the user makes by naming the tag. ``safe`` therefore picks
+        the patch or minor candidate and leaves a major-only unit alone.
+        """
+        key = "safe" if safe else "recommended"
         entry = self.updates.get(uf.path.name) or {}
-        newer = entry.get("newer_tag") or ""
-        if newer:
-            return newer
-        newer, _latest = self._tag_update(ref)
-        return newer
+        cached = ((entry.get("updates") or {}).get(key)) or ""
+        if cached:
+            return cached
+        found = self._tag_updates(ref)
+        return found.safe if safe else found.recommended
 
     def _rewrite_image_tag(self, uf: quadlets.UnitFile, tag: str) -> dict:
         """Rewrite Image= in the unit file to the new tag, after a backup."""

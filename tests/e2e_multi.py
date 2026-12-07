@@ -137,8 +137,14 @@ def main() -> int:
     updates = {u["id"]: (u.get("update") or {}).get("state") for u in state["units"]}
     check("alice image flagged", updates.get("alice:alice-web.container") == "update-available",
           str(updates.get("alice:alice-web.container")))
-    check("bob redis up to date", updates.get("bob:bob-api.container") == "up-to-date",
-          str(updates.get("bob:bob-api.container")))
+    # bob-api runs redis:7, a rolling major tag: the next tag in the same shape
+    # is redis:8, so it is reported as a major update with no safe step.
+    bob = next((u for u in state["units"] if u["id"] == "bob:bob-api.container"), {})
+    check("bob redis reports the next major", (bob.get("update") or {}).get("level") == "major",
+          json.dumps((bob.get("update") or {}).get("updates")))
+    check("bob redis major is not applied automatically",
+          not ((bob.get("update") or {}).get("updates") or {}).get("safe"),
+          json.dumps((bob.get("update") or {}).get("updates")))
     check("system nginx still flagged", updates.get("system:nginx.container") == "update-available",
           str(updates.get("system:nginx.container")))
 

@@ -140,8 +140,18 @@ def main() -> int:
         time.sleep(0.5)
     updates = {u["id"]: (u.get("update") or {}).get("state") for u in state["units"]}
     check("nginx flagged", updates.get("nginx.container") == "update-available", str(updates.get("nginx.container")))
-    check("postgres up to date", updates.get("postgres.container") == "up-to-date", str(updates.get("postgres.container")))
-    check("redis up to date", updates.get("redis.container") == "up-to-date", str(updates.get("redis.container")))
+    # A rolling major tag keeps only its major number, so the only newer tag in
+    # the same shape is a new major: 17 -> 19, 7 -> 8. Those are reported, not
+    # applied by "Update all", because there is no safe patch/minor step.
+    postgres = next((u for u in state["units"] if u["id"] == "postgres.container"), {})
+    check("postgres reports the next major", (postgres.get("update") or {}).get("level") == "major",
+          json.dumps((postgres.get("update") or {}).get("updates")))
+    check("postgres major is not applied automatically",
+          not ((postgres.get("update") or {}).get("updates") or {}).get("safe"),
+          json.dumps((postgres.get("update") or {}).get("updates")))
+    redis = next((u for u in state["units"] if u["id"] == "redis.container"), {})
+    check("redis reports the next major", (redis.get("update") or {}).get("level") == "major",
+          json.dumps((redis.get("update") or {}).get("updates")))
     check("alpine not pulled", updates.get("alpine.container") == "not-pulled", str(updates.get("alpine.container")))
     check("local image skipped", updates.get("uptime-kuma.container") == "local-image", str(updates.get("uptime-kuma.container")))
 

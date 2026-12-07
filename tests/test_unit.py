@@ -551,33 +551,99 @@ class VersionTagTests(unittest.TestCase):
 
     def test_patch_bump_in_the_same_series(self):
         tags = ["2026.8.1", "2026.8.4", "2026.8.7", "2026.9.0", "2026.11.2"]
-        best, latest = newer_tag("2026.8.4", tags)
-        self.assertEqual(best, "2026.8.7")
-        self.assertEqual(latest, "2026.11.2")
+        found = classify_tags("2026.8.4", tags)
+        self.assertEqual(found.patch, "2026.8.7")
+        self.assertEqual(found.minor, "2026.11.2")
+        self.assertEqual(found.major, "")
+        # The category is the largest step on offer, so the row reads as a
+        # minor update even though a patch release exists as well.
+        self.assertEqual(found.level, "minor")
+        # One click moves to the newest tag that stays on the major version.
+        self.assertEqual(found.recommended, "2026.11.2")
+        self.assertEqual(found.safe, "2026.11.2")
+        self.assertEqual(found.newest, "2026.11.2")
+
+    def test_patch_only_reads_as_a_patch(self):
+        found = classify_tags("2026.8.4", ["2026.8.4", "2026.8.7"])
+        self.assertEqual(found.level, "patch")
+        self.assertEqual(found.recommended, "2026.8.7")
+
+    def test_patch_and_minor_prefers_the_newest_safe_tag(self):
+        # nut_webgui: 0.10.4 has both 0.10.6 and 0.11.0 published.
+        found = classify_tags("0.10.4", ["0.10.4", "0.10.5", "0.10.6", "0.11.0"])
+        self.assertEqual(found.patch, "0.10.6")
+        self.assertEqual(found.minor, "0.11.0")
+        self.assertEqual(found.level, "minor")
+        self.assertEqual(found.recommended, "0.11.0")
+        self.assertEqual(found.newest, "0.11.0")
 
     def test_already_newest(self):
-        best, latest = newer_tag("2026.8.7", ["2026.8.4", "2026.8.7"])
-        self.assertEqual(best, "")
-        self.assertEqual(latest, "")
+        found = classify_tags("2026.8.7", ["2026.8.4", "2026.8.7"])
+        self.assertFalse(found.any)
+        self.assertEqual(found.newest, "")
+        self.assertEqual(found.recommended, "")
 
-    def test_prerelease_is_not_offered(self):
-        best, latest = newer_tag("1.2.3", ["1.2.3", "1.2.4-rc1", "1.3.0"])
-        self.assertEqual(best, "")
-        self.assertEqual(latest, "1.3.0")
+    def test_minor_bump_is_reported(self):
+        found = classify_tags("v1.88.0", ["v1.88.0", "v1.91.1"])
+        self.assertEqual(found.patch, "")
+        self.assertEqual(found.minor, "v1.91.1")
+        self.assertEqual(found.level, "minor")
+        self.assertEqual(found.safe, "v1.91.1")
+
+    def test_minor_bump_keeps_the_variant_suffix(self):
+        found = classify_tags("v0.9.0-omnibus", ["v0.9.0-omnibus", "v0.10.0-omnibus"])
+        self.assertEqual(found.minor, "v0.10.0-omnibus")
+        self.assertEqual(found.patch, "")
+
+    def test_major_bump_is_reported_but_not_safe(self):
+        found = classify_tags("17.11-alpine", ["17.11-alpine", "17.12-alpine", "19.0-alpine"])
+        self.assertEqual(found.minor, "17.12-alpine")
+        self.assertEqual(found.major, "19.0-alpine")
+        self.assertEqual(found.level, "major")
+        self.assertEqual(found.recommended, "17.12-alpine")
+        self.assertEqual(found.safe, "17.12-alpine")
+        self.assertEqual(found.newest, "19.0-alpine")
+
+    def test_build_suffix_is_kept(self):
+        # qbittorrent: 5.2.4-1 -> 5.3.1-1, the -1 revision stays.
+        found = classify_tags("5.2.4-1", ["5.2.4-1", "5.3.1-1", "5.3.1-2", "5.3.1"])
+        self.assertEqual(found.minor, "5.3.1-1")
+        self.assertEqual(found.level, "minor")
+
+    def test_prerelease_is_reported_but_not_offered(self):
+        found = classify_tags("v3.41.3", ["v3.41.3", "v3.41.4-rc2"])
+        self.assertEqual(found.patch, "")
+        self.assertEqual(found.minor, "")
+        self.assertEqual(found.major, "")
+        self.assertEqual(found.prerelease, "v3.41.4-rc2")
+        self.assertEqual(found.level, "")
+        self.assertFalse(found.any)
+
+    def test_prerelease_from_another_line_is_ignored(self):
+        # 12.0-rc1 is not an upgrade path for 10.10.3, so say nothing at all.
+        found = classify_tags("10.10.3", ["10.10.3", "12.0-rc1"])
+        self.assertEqual(found.prerelease, "")
+        self.assertEqual(found.level, "")
 
     def test_suffix_must_match(self):
-        best, _latest = newer_tag("1.2.3-alpine", ["1.2.3-alpine", "1.2.4", "1.2.4-alpine"])
-        self.assertEqual(best, "1.2.4-alpine")
+        found = classify_tags("1.2.3-alpine", ["1.2.3-alpine", "1.2.4", "1.2.4-alpine"])
+        self.assertEqual(found.patch, "1.2.4-alpine")
 
     def test_non_version_tag_is_ignored(self):
-        self.assertEqual(newer_tag("latest", ["1.0.0", "2.0.0"]), ("", ""))
+        self.assertEqual(classify_tags("latest", ["latest", "2.0"]), TagUpdates(current="latest"))
 
-    def test_rolling_major_tag_is_left_to_the_digest(self):
-        self.assertEqual(newer_tag("17", ["17", "17.2", "18"]), ("", ""))
+    def test_rolling_major_tag_only_reports_a_major(self):
+        found = classify_tags("17", ["17", "17.2", "18"])
+        self.assertEqual(found.patch, "")
+        self.assertEqual(found.minor, "")
+        self.assertEqual(found.major, "18")
+        self.assertEqual(found.safe, "")
 
     def test_major_minor_tag_follows_its_patch(self):
-        best, _latest = newer_tag("1.27", ["1.27", "1.27.4", "1.28.0", "1.31"])
-        self.assertEqual(best, "1.27.4")
+        found = classify_tags("1.27", ["1.27", "1.27.4", "1.28", "1.31"])
+        self.assertEqual(found.patch, "1.27.4")
+        self.assertEqual(found.minor, "1.31")
+        self.assertEqual(found.major, "")
 
     def test_with_tag_keeps_the_spelling(self):
         self.assertEqual(with_tag("ghcr.io/goauthentik/server:2026.8.4", "2026.8.7"),
