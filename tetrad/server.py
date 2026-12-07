@@ -15,7 +15,7 @@ from .config import Config
 from .manager import Manager
 from .service import ServiceError
 
-log = logging.getLogger("quadlet-manager")
+log = logging.getLogger("tetrad")
 
 MAX_BODY = 2 * 1024 * 1024
 UNIT_ROUTE = re.compile(r"^/api/unit/([^/]+)(?:/(action|update|restore|logs|backups|auto-update))?$")
@@ -32,7 +32,7 @@ CSP = (
 
 LOGIN_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Quadlet Manager</title>
+<title>Tetrad</title>
 <style>
   :root { color-scheme: dark; }
   body { margin:0; min-height:100vh; display:grid; place-items:center; background:#0c1117;
@@ -47,7 +47,7 @@ LOGIN_PAGE = """<!doctype html>
   .err { color:#f85149; font-size:12px; margin-top:10px; min-height:16px; }
 </style></head><body>
 <form method="post" action="/api/login">
-  <h1>Quadlet Manager</h1>
+  <h1>Tetrad</h1>
   <p>Enter the access token for this instance.</p>
   <input type="password" name="token" autocomplete="current-password" autofocus placeholder="Token">
   <button type="submit">Sign in</button>
@@ -109,7 +109,7 @@ def origin_allowed(origin: str | None, host: str, forwarded: str = "",
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = f"quadlet-manager/{__version__}"
+    server_version = f"tetrad/{__version__}"
     protocol_version = "HTTP/1.1"
 
     # -- plumbing -----------------------------------------------------------
@@ -193,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         if header.startswith("Bearer ") and hmac.compare_digest(header[7:].strip(), token):
             return True
-        supplied = urllib.parse.unquote(self._cookie("qm_token"))
+        supplied = urllib.parse.unquote(self._cookie("tetrad_token"))
         return hmac.compare_digest(supplied, token)
 
     def _check_origin(self) -> bool:
@@ -410,7 +410,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
         secure = "; Secure" if proto == "https" else ""
-        cookie = (f"qm_token={urllib.parse.quote(self.app.config.token, safe='')}; "
+        cookie = (f"tetrad_token={urllib.parse.quote(self.app.config.token, safe='')}; "
                   f"Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{secure}")
         self._send(303, b"", "text/plain; charset=utf-8", {"Location": "/", "Set-Cookie": cookie})
 
@@ -445,7 +445,7 @@ class App:
 
         host = self.config.host
         shown = f"[{host}]" if ":" in host else host
-        print(f"Quadlet Manager listening on http://{shown}:{self.config.port}")
+        print(f"Tetrad listening on http://{shown}:{self.config.port}")
         print(f"  scope: {self.config.scope}   units: {', '.join(str(p) for p in self.config.quadlet_dirs)}")
         if self.config.token:
             print("  token authentication enabled")

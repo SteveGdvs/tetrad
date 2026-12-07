@@ -13,19 +13,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from quadlet_manager import quadlets
-from quadlet_manager.quadlets import (
+from tetrad import quadlets
+from tetrad.quadlets import (
     _refs_in,
     _referenced_units,
     generator_errors,
     validate_with_generator,
 )
-from quadlet_manager.config import Config
-from quadlet_manager.contexts import build_contexts
-from quadlet_manager.manager import Manager
-from quadlet_manager.service import Service, ServiceError, _group_ownership, _pod_ownership
-from quadlet_manager.server import origin_allowed
-from quadlet_manager.registry import (
+from tetrad.config import Config
+from tetrad.contexts import build_contexts
+from tetrad.manager import Manager
+from tetrad.service import Service, ServiceError, _group_ownership, _pod_ownership
+from tetrad.server import origin_allowed
+from tetrad.registry import (
     ImageRef,
     RemoteManifest,
     TagUpdates,
@@ -36,8 +36,8 @@ from quadlet_manager.registry import (
     version_key,
     with_tag,
 )
-from quadlet_manager.service import _ports_text, _replace_image_line, now_iso
-from quadlet_manager.system import ImageInfo, digest_of
+from tetrad.service import _ports_text, _replace_image_line, now_iso
+from tetrad.system import ImageInfo, digest_of
 
 
 class ImageRefTests(unittest.TestCase):

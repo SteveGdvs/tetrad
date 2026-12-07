@@ -26,8 +26,8 @@ def _xdg(name: str, fallback: str) -> Path:
 
 def default_state_dir(scope: str) -> Path:
     if scope == "system":
-        return Path("/var/lib/quadlet-manager")
-    return _xdg("XDG_STATE_HOME", "~/.local/state") / "quadlet-manager"
+        return Path("/var/lib/tetrad")
+    return _xdg("XDG_STATE_HOME", "~/.local/state") / "tetrad"
 
 
 def default_quadlet_dirs(scope: str) -> list[Path]:

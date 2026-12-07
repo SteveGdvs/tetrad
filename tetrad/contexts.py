@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .config import Config, default_quadlet_dirs
 
-log = logging.getLogger("quadlet-manager")
+log = logging.getLogger("tetrad")
 
 
 @dataclass
@@ -29,7 +29,7 @@ class Context:
     home: Path | None = None
     runtime_dir: Path | None = None
     dirs: list[Path] = field(default_factory=list)
-    state_dir: Path = field(default_factory=Path("/var/lib/quadlet-manager"))
+    state_dir: Path = field(default_factory=Path("/var/lib/tetrad"))
     manager_running: bool = True
     run_as: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)

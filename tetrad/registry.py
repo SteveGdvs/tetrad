@@ -14,9 +14,9 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-log = logging.getLogger("quadlet-manager")
+log = logging.getLogger("tetrad")
 
-USER_AGENT = "quadlet-manager/0.1"
+USER_AGENT = "tetrad/0.1"
 
 ACCEPT = ", ".join([
     "application/vnd.oci.image.index.v1+json",

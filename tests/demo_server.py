@@ -20,16 +20,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 # The fakes are copied into a temp tree, so tell them where the package lives.
-os.environ.setdefault("QUADLET_MANAGER_ROOT", str(HERE.parent))
+os.environ.setdefault("TETRAD_ROOT", str(HERE.parent))
 
-from quadlet_manager.__main__ import main  # noqa: E402
+from tetrad.__main__ import main  # noqa: E402
 
 
 def main_demo() -> int:
     multi = "--multi" in sys.argv[1:]
     args = [a for a in sys.argv[1:] if a != "--multi"]
 
-    work = Path(tempfile.mkdtemp(prefix="qm-demo-"))
+    work = Path(tempfile.mkdtemp(prefix="tetrad-demo-"))
     shutil.copytree(HERE / "fakebin", work / "fakebin")
     shutil.copytree(HERE / "quadlets", work / "quadlets")
     py = sys.executable

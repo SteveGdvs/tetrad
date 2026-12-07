@@ -19,10 +19,10 @@ def _allow_origins(args: argparse.Namespace) -> list[str]:
     A proxy that rewrites ``Host`` (to the loopback address it forwards to)
     leaves the browser's ``Origin`` pointing at the public name. Those two can
     never match, so the public name has to be named once, either with
-    ``--allow-origin`` or ``QUADLET_MANAGER_ALLOW_ORIGIN`` (comma separated).
+    ``--allow-origin`` or ``TETRAD_ALLOW_ORIGIN`` (comma separated).
     """
     values = list(getattr(args, "allow_origin", None) or [])
-    env = os.environ.get("QUADLET_MANAGER_ALLOW_ORIGIN", "")
+    env = os.environ.get("TETRAD_ALLOW_ORIGIN", "")
     values.extend(part.strip() for part in env.split(",") if part.strip())
     return values
 
@@ -32,7 +32,7 @@ def build_config(args: argparse.Namespace) -> Config:
     if scope == "auto":
         scope = "system" if getattr(os, "getuid", lambda: 1)() == 0 else "user"
     dirs = [Path(p) for p in (args.quadlet_dir or [])] or default_quadlet_dirs(scope)
-    state_env = os.environ.get("QUADLET_MANAGER_STATE_DIR")
+    state_env = os.environ.get("TETRAD_STATE_DIR")
     if args.state_dir:
         state = Path(args.state_dir)
     elif state_env:
@@ -48,7 +48,7 @@ def build_config(args: argparse.Namespace) -> Config:
         state_dir=state,
         host=getattr(args, "host", "127.0.0.1"),
         port=getattr(args, "port", 8765),
-        token=getattr(args, "token", "") or os.environ.get("QUADLET_MANAGER_TOKEN", ""),
+        token=getattr(args, "token", "") or os.environ.get("TETRAD_TOKEN", ""),
         allow_origins=_allow_origins(args),
         podman=args.podman.split(),
         systemctl=args.systemctl.split(),
@@ -100,7 +100,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     loopback = config.host in ("127.0.0.1", "::1", "localhost")
     if not loopback and not config.token:
         print("Refusing to listen on a non-loopback address without --token.", file=sys.stderr)
-        print("Set --token or QUADLET_MANAGER_TOKEN, or bind to 127.0.0.1 and use an SSH tunnel.",
+        print("Set --token or TETRAD_TOKEN, or bind to 127.0.0.1 and use an SSH tunnel.",
               file=sys.stderr)
         return 2
     from .server import App
@@ -303,10 +303,10 @@ def main(argv: list[str] | None = None) -> int:
             pass
 
     parser = argparse.ArgumentParser(
-        prog="quadlet-manager",
+        prog="tetrad",
         description="Manage podman quadlet units and see which container images have updates.",
     )
-    parser.add_argument("--version", action="version", version=f"quadlet-manager {__version__}")
+    parser.add_argument("--version", action="version", version=f"tetrad {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     serve = sub.add_parser("serve", help="run the web interface")
@@ -314,10 +314,10 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--listen", default="127.0.0.1:8765", metavar="HOST:PORT",
                        help="address to bind (default: 127.0.0.1:8765)")
     serve.add_argument("--token", default="", metavar="TOKEN",
-                       help="require this token for access (or set QUADLET_MANAGER_TOKEN)")
+                       help="require this token for access (or set TETRAD_TOKEN)")
     serve.add_argument("--allow-origin", action="append", metavar="ORIGIN",
                        help="accept writes from this origin as well, for a proxy that "
-                            "rewrites Host (repeatable; also QUADLET_MANAGER_ALLOW_ORIGIN)")
+                            "rewrites Host (repeatable; also TETRAD_ALLOW_ORIGIN)")
     serve.set_defaults(func=cmd_serve)
 
     listing = sub.add_parser("list", help="list quadlet units and their state")

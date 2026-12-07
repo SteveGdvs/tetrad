@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-STATE_FILE = Path(os.environ.get("QM_FAKE_STATE", Path(__file__).with_name("fake-state.json")))
+STATE_FILE = Path(os.environ.get("TETRAD_FAKE_STATE", Path(__file__).with_name("fake-state.json")))
 
 DEFAULT = {
     "nginx.service": ("active", "running", "success", "1"),

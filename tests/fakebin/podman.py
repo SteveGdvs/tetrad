@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand-in for podman, used by the test suite and the local demo.
 
-It answers the three calls Quadlet Manager makes and keeps no real state.
+It answers the three calls Tetrad makes and keeps no real state.
 Point the app at it with: --podman "python tests/fakebin/podman.py"
 """
 from __future__ import annotations
@@ -141,7 +141,7 @@ def _state_path() -> Path:
     ``hash()``, which is salted per process.
     """
     key = hashlib.sha1(str(Path(__file__).resolve().parent).encode()).hexdigest()[:12]
-    return Path(tempfile.gettempdir()) / f"qm-fake-pulled-{key}.json"
+    return Path(tempfile.gettempdir()) / f"tetrad-fake-pulled-{key}.json"
 
 
 def _pulled() -> dict:
@@ -169,10 +169,10 @@ def _remote_digest(ref: str) -> str:
     try:
         # The demo copies this file into a temp tree, so the repo root cannot be
         # derived from __file__ there; demo_server exports it instead.
-        root = Path(os.environ.get("QUADLET_MANAGER_ROOT") or Path(__file__).resolve().parents[2])
+        root = Path(os.environ.get("TETRAD_ROOT") or Path(__file__).resolve().parents[2])
         if str(root) not in sys.path:
             sys.path.insert(0, str(root))
-        from quadlet_manager.registry import RegistryClient, parse_image_ref
+        from tetrad.registry import RegistryClient, parse_image_ref
 
         manifest = RegistryClient().manifest(parse_image_ref(ref))
         return manifest.platform_digest("amd64", "linux") or manifest.digest

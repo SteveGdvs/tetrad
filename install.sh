@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install, update or remove Quadlet Manager on a Debian/Ubuntu host.
+# Install, update or remove Tetrad on a Debian/Ubuntu host.
 #
 #   sudo ./install.sh                 # system units, 127.0.0.1:8765
 #   sudo ./install.sh --all-users     # system units plus every account's units
@@ -52,13 +52,13 @@ Options:
   --token TOKEN      require this token to sign in
   --allow-origin URL accept writes from this origin too (use it when a proxy
                      rewrites Host; repeatable, or set
-                     QUADLET_MANAGER_ALLOW_ORIGIN in the env file)
+                     TETRAD_ALLOW_ORIGIN in the env file)
   --clear-token      remove a token configured earlier
-  --prefix DIR       program directory (default /opt/quadlet-manager, or
-                     ~/.local/share/quadlet-manager for --user)
-  --state-dir DIR    backups and update cache (default /var/lib/quadlet-manager,
-                     or ~/.local/state/quadlet-manager for --user)
-  --bin-dir DIR      where to put the quadlet-manager command (default
+  --prefix DIR       program directory (default /opt/tetrad, or
+                     ~/.local/share/tetrad for --user)
+  --state-dir DIR    backups and update cache (default /var/lib/tetrad,
+                     or ~/.local/state/tetrad for --user)
+  --bin-dir DIR      where to put the tetrad command (default
                      /usr/local/bin, or ~/.local/bin for --user)
   --update           install the tree you are running this from over the
                      existing installation, keeping its paths and settings
@@ -99,13 +99,13 @@ if [ "$MODE" = "user" ]; then
     echo "run --user as the account that owns the units, not as root" >&2
     exit 1
   fi
-  PREFIX=${PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/quadlet-manager}
-  STATE=${STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/quadlet-manager}
-  UNIT=${UNIT:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/quadlet-manager.service}
+  PREFIX=${PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/tetrad}
+  STATE=${STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/tetrad}
+  UNIT=${UNIT:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/tetrad.service}
   BIN_DIR=${BIN_DIR:-$HOME/.local/bin}
-  BIN=$BIN_DIR/quadlet-manager
-  ENVFILE=${XDG_CONFIG_HOME:-$HOME/.config}/quadlet-manager.env
-  MANIFEST=${XDG_CONFIG_HOME:-$HOME/.config}/quadlet-manager.install
+  BIN=$BIN_DIR/tetrad
+  ENVFILE=${XDG_CONFIG_HOME:-$HOME/.config}/tetrad.env
+  MANIFEST=${XDG_CONFIG_HOME:-$HOME/.config}/tetrad.install
   SYSTEMCTL=(systemctl --user)
   WANTED_BY=default.target
 else
@@ -113,13 +113,13 @@ else
     echo "run this with sudo, or use --user for rootless units" >&2
     exit 1
   fi
-  PREFIX=${PREFIX:-/opt/quadlet-manager}
-  STATE=${STATE:-/var/lib/quadlet-manager}
-  UNIT=${UNIT:-/etc/systemd/system/quadlet-manager.service}
+  PREFIX=${PREFIX:-/opt/tetrad}
+  STATE=${STATE:-/var/lib/tetrad}
+  UNIT=${UNIT:-/etc/systemd/system/tetrad.service}
   BIN_DIR=${BIN_DIR:-/usr/local/bin}
-  BIN=$BIN_DIR/quadlet-manager
-  ENVFILE=/etc/quadlet-manager.env
-  MANIFEST=/etc/quadlet-manager.install
+  BIN=$BIN_DIR/tetrad
+  ENVFILE=/etc/tetrad.env
+  MANIFEST=/etc/tetrad.install
   SYSTEMCTL=(systemctl)
   WANTED_BY=multi-user.target
 fi
@@ -146,16 +146,16 @@ load_manifest() {
 
 if [ "$UNINSTALL" -eq 1 ]; then
   load_manifest
-  "${SYSTEMCTL[@]}" disable --now quadlet-manager.service 2>/dev/null || true
+  "${SYSTEMCTL[@]}" disable --now tetrad.service 2>/dev/null || true
   rm -f "$UNIT"
   "${SYSTEMCTL[@]}" daemon-reload 2>/dev/null || true
   rm -rf "$PREFIX"
   rm -f "$BIN" "$ENVFILE" "$MANIFEST"
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$STATE"
-    echo "Quadlet Manager removed, including $STATE."
+    echo "Tetrad removed, including $STATE."
   else
-    echo "Quadlet Manager removed. Backups are kept in $STATE/backups."
+    echo "Tetrad removed. Backups are kept in $STATE/backups."
   fi
   exit 0
 fi
@@ -194,7 +194,7 @@ fi
 PYTHON_BIN=$(command -v python3)
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-if [ ! -d "$HERE/quadlet_manager" ]; then
+if [ ! -d "$HERE/tetrad" ]; then
   echo "run install.sh from the repository root" >&2
   exit 1
 fi
@@ -206,7 +206,7 @@ if [ "$BIND" != "127.0.0.1" ] && [ "$BIND" != "::1" ] && [ "$BIND" != "localhost
 fi
 
 read_version() {
-  sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$1/quadlet_manager/__init__.py" 2>/dev/null | head -n1
+  sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$1/tetrad/__init__.py" 2>/dev/null | head -n1
 }
 
 OLD_VERSION=$(read_version "$PREFIX" || true)
@@ -214,37 +214,37 @@ NEW_VERSION=$(read_version "$HERE" || true)
 
 # Stage the new program next to the old one, then swap. The old copy is kept
 # until the service has started successfully.
-NEW_DIR="$PREFIX/quadlet_manager.new"
-OLD_DIR="$PREFIX/quadlet_manager.old"
+NEW_DIR="$PREFIX/tetrad.new"
+OLD_DIR="$PREFIX/tetrad.old"
 install -d -m 0755 "$PREFIX"
 rm -rf "$NEW_DIR" "$OLD_DIR"
-cp -r "$HERE/quadlet_manager" "$NEW_DIR"
+cp -r "$HERE/tetrad" "$NEW_DIR"
 if [ -f "$HERE/README.md" ]; then
   cp "$HERE/README.md" "$PREFIX/README.md"
 fi
 find "$NEW_DIR" -name '__pycache__' -type d -prune -exec rm -rf {} +
 chmod -R a+rX "$NEW_DIR"
 HAD_OLD=0
-if [ -d "$PREFIX/quadlet_manager" ]; then
-  mv "$PREFIX/quadlet_manager" "$OLD_DIR"
+if [ -d "$PREFIX/tetrad" ]; then
+  mv "$PREFIX/tetrad" "$OLD_DIR"
   HAD_OLD=1
 fi
-mv "$NEW_DIR" "$PREFIX/quadlet_manager"
+mv "$NEW_DIR" "$PREFIX/tetrad"
 
 install -d -m 0700 "$STATE"
 install -d -m 0755 "$(dirname "$UNIT")" "$(dirname "$BIN")"
 
 cat >"$BIN" <<EOF
 #!/bin/sh
-export QUADLET_MANAGER_STATE_DIR="$STATE"
-exec env PYTHONPATH=$PREFIX $PYTHON_BIN -m quadlet_manager "\$@"
+export TETRAD_STATE_DIR="$STATE"
+exec env PYTHONPATH=$PREFIX $PYTHON_BIN -m tetrad "\$@"
 EOF
 chmod 0755 "$BIN"
 
 if [ "$TOKEN_SET" -eq 1 ]; then
   if [ -n "$TOKEN" ]; then
     install -m 0600 /dev/null "$ENVFILE"
-    printf 'QUADLET_MANAGER_TOKEN=%s\n' "$TOKEN" >"$ENVFILE"
+    printf 'TETRAD_TOKEN=%s\n' "$TOKEN" >"$ENVFILE"
   else
     rm -f "$ENVFILE"
   fi
@@ -256,7 +256,7 @@ else
 fi
 
 if [ -f "$UNIT" ]; then
-  cp -f "$UNIT" "$UNIT.qm-old"
+  cp -f "$UNIT" "$UNIT.tetrad-old"
 fi
 
 # systemd parses quotes itself, so each value is written quoted.
@@ -267,7 +267,7 @@ done
 
 cat >"$UNIT" <<EOF
 [Unit]
-Description=Quadlet Manager
+Description=Tetrad
 Documentation=file://$PREFIX/README.md
 After=network-online.target
 Wants=network-online.target
@@ -277,7 +277,7 @@ Type=simple
 WorkingDirectory=$PREFIX
 Environment=PYTHONUNBUFFERED=1
 $ENVLINE
-ExecStart=$PYTHON_BIN -m quadlet_manager serve $SCOPE_FLAG --state-dir "$STATE" --listen $BIND:$PORT$ALLOW_ARGS
+ExecStart=$PYTHON_BIN -m tetrad serve $SCOPE_FLAG --state-dir "$STATE" --listen $BIND:$PORT$ALLOW_ARGS
 Restart=on-failure
 RestartSec=2
 # The manager writes quadlet files and restarts units, so it cannot run with a
@@ -289,14 +289,14 @@ EOF
 
 rollback() {
   if [ "$HAD_OLD" -eq 1 ] && [ -d "$OLD_DIR" ]; then
-    rm -rf "$PREFIX/quadlet_manager"
-    mv "$OLD_DIR" "$PREFIX/quadlet_manager"
+    rm -rf "$PREFIX/tetrad"
+    mv "$OLD_DIR" "$PREFIX/tetrad"
   fi
-  if [ -f "$UNIT.qm-old" ]; then
-    mv -f "$UNIT.qm-old" "$UNIT"
+  if [ -f "$UNIT.tetrad-old" ]; then
+    mv -f "$UNIT.tetrad-old" "$UNIT"
   fi
   "${SYSTEMCTL[@]}" daemon-reload 2>/dev/null || true
-  "${SYSTEMCTL[@]}" restart quadlet-manager.service 2>/dev/null || true
+  "${SYSTEMCTL[@]}" restart tetrad.service 2>/dev/null || true
   if [ "$HAD_OLD" -eq 1 ]; then
     echo "previous version restored" >&2
   else
@@ -312,24 +312,24 @@ if ! "${SYSTEMCTL[@]}" daemon-reload; then
   rollback
   exit 1
 fi
-if ! "${SYSTEMCTL[@]}" enable quadlet-manager.service; then
+if ! "${SYSTEMCTL[@]}" enable tetrad.service; then
   rollback
   exit 1
 fi
-if ! "${SYSTEMCTL[@]}" restart quadlet-manager.service; then
+if ! "${SYSTEMCTL[@]}" restart tetrad.service; then
   rollback
   exit 1
 fi
 
 sleep 2
-if ! "${SYSTEMCTL[@]}" is-active --quiet quadlet-manager.service; then
+if ! "${SYSTEMCTL[@]}" is-active --quiet tetrad.service; then
   echo "the new version did not stay running" >&2
   rollback
   exit 1
 fi
 
 rm -rf "$OLD_DIR"
-rm -f "$UNIT.qm-old"
+rm -f "$UNIT.tetrad-old"
 
 install -d -m 0755 "$(dirname "$MANIFEST")"
 cat >"$MANIFEST" <<EOF
@@ -348,9 +348,9 @@ chmod 0600 "$MANIFEST"
 
 echo
 if [ "$UPDATE" -eq 1 ]; then
-  echo "Quadlet Manager updated to ${NEW_VERSION:-the new version} on http://$BIND:$PORT"
+  echo "Tetrad updated to ${NEW_VERSION:-the new version} on http://$BIND:$PORT"
 else
-  echo "Quadlet Manager is running on http://$BIND:$PORT"
+  echo "Tetrad is running on http://$BIND:$PORT"
 fi
 if [ "$ALL_USERS" -eq 1 ]; then
   echo "Managing system units and every account's rootless units."
@@ -370,4 +370,4 @@ if [ "$MODE" = "user" ]; then
     *) echo "note: $BIN_DIR is not on your PATH; call $BIN directly." ;;
   esac
 fi
-echo "Logs:              ${SYSTEMCTL[*]} status quadlet-manager -n 50"
+echo "Logs:              ${SYSTEMCTL[*]} status tetrad -n 50"

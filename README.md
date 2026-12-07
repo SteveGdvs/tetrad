@@ -1,4 +1,4 @@
-# Quadlet Manager
+# Tetrad
 
 A small web interface and CLI for the podman quadlet units on one host. It lists
 every quadlet file, shows whether the container behind it is running, and tells
@@ -81,8 +81,8 @@ sudo ./install.sh --all-users --token "$TOKEN"
 The service still listens on `127.0.0.1:8765`; the proxy talks to that. Do not
 add `--bind 0.0.0.0` when the proxy runs on the same host.
 
-That installs to `/opt/quadlet-manager`, creates
-`/etc/systemd/system/quadlet-manager.service`, and starts it on
+That installs to `/opt/tetrad`, creates
+`/etc/systemd/system/tetrad.service`, and starts it on
 `127.0.0.1:8765`. Reach it through an SSH tunnel:
 
 ```sh
@@ -93,7 +93,7 @@ then open <http://127.0.0.1:8765>.
 
 A token is required whenever the service is reachable by anyone but you. The
 installer refuses a non-loopback `--bind` without one. The token is written to
-`/etc/quadlet-manager.env` (mode 600) and is not printed again, so save it:
+`/etc/tetrad.env` (mode 600) and is not printed again, so save it:
 
 ```sh
 TOKEN=$(openssl rand -hex 24)
@@ -109,18 +109,18 @@ Nothing has to live under `/opt`:
 
 ```sh
 sudo ./install.sh \
-  --prefix /srv/quadlet-manager \
-  --state-dir /srv/quadlet-manager-state \
+  --prefix /srv/tetrad \
+  --state-dir /srv/tetrad-state \
   --bin-dir /usr/local/sbin
 ```
 
 `--prefix` moves the program (one directory of Python and HTML), `--state-dir`
-moves backups and the update cache, and `--bin-dir` moves the `quadlet-manager`
+moves backups and the update cache, and `--bin-dir` moves the `tetrad`
 command. The systemd unit itself stays in `/etc/systemd/system`, which is where
 systemd looks for it.
 
-The chosen paths are recorded in `/etc/quadlet-manager.install` (or
-`~/.config/quadlet-manager.install`), so `sudo ./install.sh --uninstall` removes
+The chosen paths are recorded in `/etc/tetrad.install` (or
+`~/.config/tetrad.install`), so `sudo ./install.sh --uninstall` removes
 a relocated install without repeating the options.
 
 For a rootless account, run the installer as that account, without sudo:
@@ -129,9 +129,9 @@ For a rootless account, run the installer as that account, without sudo:
 ./install.sh --user
 ```
 
-That installs under `~/.local/share/quadlet-manager`, writes
-`~/.config/systemd/user/quadlet-manager.service`, and starts it with
-`systemctl --user` on `127.0.0.1:8765`. The `quadlet-manager` command lands in
+That installs under `~/.local/share/tetrad`, writes
+`~/.config/systemd/user/tetrad.service`, and starts it with
+`systemctl --user` on `127.0.0.1:8765`. The `tetrad` command lands in
 `~/.local/bin`. A user service stops when the account logs out unless lingering
 is on:
 
@@ -142,8 +142,8 @@ sudo loginctl enable-linger "$USER"
 You can also run it straight from a checkout without installing:
 
 ```sh
-sudo python3 -m quadlet_manager serve --system --listen 127.0.0.1:8765
-python3 -m quadlet_manager serve --user --listen 127.0.0.1:8765
+sudo python3 -m tetrad serve --system --listen 127.0.0.1:8765
+python3 -m tetrad serve --user --listen 127.0.0.1:8765
 ```
 
 ## Behind a reverse proxy
@@ -157,9 +157,9 @@ name the public address once, either with `--allow-origin` or in the env file:
 ```sh
 sudo ./install.sh --update --allow-origin https://quadlets.example.com
 # or run the server directly
-quadlet-manager serve --system --allow-origin https://quadlets.example.com
-# or set it in /etc/quadlet-manager.env and restart the service
-QUADLET_MANAGER_ALLOW_ORIGIN=https://quadlets.example.com
+tetrad serve --system --allow-origin https://quadlets.example.com
+# or set it in /etc/tetrad.env and restart the service
+TETRAD_ALLOW_ORIGIN=https://quadlets.example.com
 ```
 
 `X-Forwarded-Host` is honoured as well. The proxy must also send
@@ -219,7 +219,7 @@ paths such as `/api/state` and do not support a path prefix.
 Copy the newer checkout to the server and run its installer with `--update`:
 
 ```sh
-cd /tmp/quadlet-manager-new
+cd /tmp/tetrad-new
 sudo ./install.sh --update          # system install
 ./install.sh --update --user        # rootless install
 ```
@@ -267,11 +267,11 @@ exactly as it was.
 From the shell, the same operation:
 
 ```sh
-quadlet-manager update media.pod
-quadlet-manager update media.pod --tag 2026.8.7   # force a specific tag
+tetrad update media.pod
+tetrad update media.pod --tag 2026.8.7   # force a specific tag
 ```
 
-`quadlet-manager update --all` and the **Update all** button group outdated
+`tetrad update --all` and the **Update all** button group outdated
 containers by pod, so each pod is pulled and restarted once instead of once per
 container.
 
@@ -312,7 +312,7 @@ The detail page has four tabs, plus **Edit all** on a group head:
   checks and the real quadlet generator against a temporary copy. **Save**
   writes the file, runs `systemctl daemon-reload`, and restarts the unit if the
   checkbox is ticked. The previous version is kept under
-  `/var/lib/quadlet-manager/backups/`.
+  `/var/lib/tetrad/backups/`.
 - **Generated unit** — the file quadlet wrote to `/run/systemd/generator`.
 - **Logs** — the last 300 journal lines, with a refresh button.
 
@@ -371,7 +371,7 @@ Limit it to specific accounts, or add an account that is not in passwd:
 
 ```sh
 sudo ./install.sh --all-users --users media,apps
-sudo python3 -m quadlet_manager serve --system --users media=/srv/media
+sudo python3 -m tetrad serve --system --users media=/srv/media
 ```
 
 An account whose user manager is not running (no login session, no lingering)
@@ -384,7 +384,7 @@ sudo loginctl enable-linger media
 
 The update check runs once per account with that account's registry credentials
 (`~/.config/containers/auth.json` or `$XDG_RUNTIME_DIR/containers/auth.json`).
-Backups are kept under `/var/lib/quadlet-manager/users/<name>/`, so the same
+Backups are kept under `/var/lib/tetrad/users/<name>/`, so the same
 filename in two accounts never collides.
 
 Because the service runs as root and can edit any listed account's units, the
@@ -437,23 +437,23 @@ registries work if `podman login` already works on that host. A registry that
 refuses the tag list (for example a mirror that only serves manifests) is not an
 error: the digest comparison still gives the result.
 
-Results are cached in `/var/lib/quadlet-manager/updates-cache.json` for 30
+Results are cached in `/var/lib/tetrad/updates-cache.json` for 30
 minutes (`--check-ttl`). A check runs in the background on first start and
 whenever you press **Check for updates**.
 
 ## CLI
 
 ```sh
-quadlet-manager list                     # table of units and their state
-quadlet-manager check                    # update check, no server
-quadlet-manager check --fail-on-updates  # exit 1 if something is outdated
-quadlet-manager update nginx.container   # pull + restart one unit
-quadlet-manager update nginx.container --tag 1.27.5   # move to a specific tag
-quadlet-manager update alice:nginx.container   # the same name in alice's account
-quadlet-manager update --all             # check first, then update what is outdated
-quadlet-manager logs nginx.container -n 100
-quadlet-manager validate nginx.container # lint + generator, no write
-quadlet-manager dirs                     # accounts, search paths, permissions
+tetrad list                     # table of units and their state
+tetrad check                    # update check, no server
+tetrad check --fail-on-updates  # exit 1 if something is outdated
+tetrad update nginx.container   # pull + restart one unit
+tetrad update nginx.container --tag 1.27.5   # move to a specific tag
+tetrad update alice:nginx.container   # the same name in alice's account
+tetrad update --all             # check first, then update what is outdated
+tetrad logs nginx.container -n 100
+tetrad validate nginx.container # lint + generator, no write
+tetrad dirs                     # accounts, search paths, permissions
 ```
 
 `check` is quiet enough for a timer or a monitoring script. Example timer:
@@ -465,16 +465,16 @@ Description=Check quadlet images for updates
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/quadlet-manager check --fail-on-updates
+ExecStart=/usr/local/bin/tetrad check --fail-on-updates
 ```
 
 Point `OnFailure=` at a unit that sends you mail or a notification, or run
-`quadlet-manager check --json` and parse it.
+`tetrad check --json` and parse it.
 
 ## Backups and rollback
 
 Every save, delete and restore first copies the current file to
-`/var/lib/quadlet-manager/backups/<timestamp>/<file>`. The 20 newest sets are
+`/var/lib/tetrad/backups/<timestamp>/<file>`. The 20 newest sets are
 kept. The Edit tab has a backup picker and a Restore button.
 
 After a save the manager reloads systemd and checks that the unit still loads.

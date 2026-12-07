@@ -26,7 +26,7 @@ from .registry import (
 )
 from .system import Podman, Runner, Systemd, image_info
 
-log = logging.getLogger("quadlet-manager")
+log = logging.getLogger("tetrad")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 CACHE_VERSION = 1
@@ -1171,7 +1171,7 @@ def _atomic_write(path: Path, content: str, uid: int | None = None,
             uid, gid = stat.st_uid, stat.st_gid
     except OSError:
         pass
-    tmp = path.with_name(path.name + ".qm-tmp")
+    tmp = path.with_name(path.name + ".tetrad-tmp")
     tmp.write_text(content, encoding="utf-8")
     os.chmod(tmp, mode)
     _chown(tmp, uid, gid)

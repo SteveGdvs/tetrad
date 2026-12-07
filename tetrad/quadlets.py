@@ -669,7 +669,7 @@ def validate_with_generator(config: Config, text: str, filename: str) -> dict | 
     if not binary:
         return None
 
-    with tempfile.TemporaryDirectory(prefix="quadlet-manager-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="tetrad-") as tmp:
         path = Path(tmp) / filename
         path.write_text(text, encoding="utf-8")
         if config.run_as:

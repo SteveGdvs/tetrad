@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end API checks against a running Quadlet Manager instance.
+"""End-to-end API checks against a running Tetrad instance.
 
     python tests/e2e_api.py http://127.0.0.1:8765
 

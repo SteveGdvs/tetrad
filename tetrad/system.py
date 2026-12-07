@@ -6,7 +6,7 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 
-log = logging.getLogger("quadlet-manager")
+log = logging.getLogger("tetrad")
 
 
 @dataclass

@@ -15,7 +15,7 @@ from .contexts import Context, build_contexts
 from .quadlets import UnitFile
 from .service import Service, ServiceError
 
-log = logging.getLogger("quadlet-manager")
+log = logging.getLogger("tetrad")
 
 
 class Manager:
