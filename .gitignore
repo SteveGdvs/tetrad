@@ -6,3 +6,7 @@ venv/
 .pytest_cache/
 tests/fakebin/fake-state.json
 *.log
+*.orig
+*.rej
+.DS_Store
+Thumbs.db
