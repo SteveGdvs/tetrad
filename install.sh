@@ -24,6 +24,7 @@ MANIFEST_MODE=""
 PORT=8765
 TOKEN=""
 BIND=127.0.0.1
+ALLOW_ORIGINS=""
 PURGE=0
 UNINSTALL=0
 UPDATE=0
@@ -34,6 +35,7 @@ BIN_DIR_SET=0
 PORT_SET=0
 BIND_SET=0
 TOKEN_SET=0
+ALLOW_SET=0
 ALL_USERS_SET=0
 
 usage() {
@@ -48,6 +50,9 @@ Options:
   --port PORT        port to listen on (default 8765)
   --bind ADDRESS     address to bind (default 127.0.0.1; needs a token if public)
   --token TOKEN      require this token to sign in
+  --allow-origin URL accept writes from this origin too (use it when a proxy
+                     rewrites Host; repeatable, or set
+                     QUADLET_MANAGER_ALLOW_ORIGIN in the env file)
   --clear-token      remove a token configured earlier
   --prefix DIR       program directory (default /opt/quadlet-manager, or
                      ~/.local/share/quadlet-manager for --user)
@@ -71,6 +76,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; PORT_SET=1; shift 2 ;;
     --bind) BIND="$2"; BIND_SET=1; shift 2 ;;
     --token) TOKEN="$2"; TOKEN_SET=1; shift 2 ;;
+    --allow-origin) ALLOW_ORIGINS="${ALLOW_ORIGINS:+$ALLOW_ORIGINS }$2"; ALLOW_SET=1; shift 2 ;;
     --clear-token) TOKEN=""; TOKEN_SET=1; shift ;;
     --prefix) PREFIX="$2"; PREFIX_SET=1; shift 2 ;;
     --state-dir) STATE="$2"; STATE_SET=1; shift 2 ;;
@@ -131,6 +137,7 @@ load_manifest() {
       UNIT) if [ -n "$value" ]; then UNIT="$value"; fi ;;
       PORT) if [ "$PORT_SET" -eq 0 ]; then PORT="$value"; fi ;;
       BIND) if [ "$BIND_SET" -eq 0 ]; then BIND="$value"; fi ;;
+      ALLOW_ORIGINS) if [ "$ALLOW_SET" -eq 0 ]; then ALLOW_ORIGINS="$value"; fi ;;
       ALL_USERS) if [ "$ALL_USERS_SET" -eq 0 ]; then ALL_USERS="$value"; fi ;;
       MODE) MANIFEST_MODE="$value" ;;
     esac
@@ -252,6 +259,12 @@ if [ -f "$UNIT" ]; then
   cp -f "$UNIT" "$UNIT.qm-old"
 fi
 
+# systemd parses quotes itself, so each value is written quoted.
+ALLOW_ARGS=""
+for origin in $ALLOW_ORIGINS; do
+  ALLOW_ARGS="$ALLOW_ARGS --allow-origin \"$origin\""
+done
+
 cat >"$UNIT" <<EOF
 [Unit]
 Description=Quadlet Manager
@@ -264,7 +277,7 @@ Type=simple
 WorkingDirectory=$PREFIX
 Environment=PYTHONUNBUFFERED=1
 $ENVLINE
-ExecStart=$PYTHON_BIN -m quadlet_manager serve $SCOPE_FLAG --state-dir "$STATE" --listen $BIND:$PORT
+ExecStart=$PYTHON_BIN -m quadlet_manager serve $SCOPE_FLAG --state-dir "$STATE" --listen $BIND:$PORT$ALLOW_ARGS
 Restart=on-failure
 RestartSec=2
 # The manager writes quadlet files and restarts units, so it cannot run with a
@@ -328,6 +341,7 @@ ENVFILE=$ENVFILE
 UNIT=$UNIT
 PORT=$PORT
 BIND=$BIND
+ALLOW_ORIGINS=$ALLOW_ORIGINS
 ALL_USERS=$ALL_USERS
 EOF
 chmod 0600 "$MANIFEST"

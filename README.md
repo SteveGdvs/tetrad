@@ -135,10 +135,23 @@ python3 -m quadlet_manager serve --user --listen 127.0.0.1:8765
 
 ## Behind a reverse proxy
 
-Terminate TLS at the proxy and forward to `127.0.0.1:8765`. The proxy must pass
-the original `Host` header: the app rejects a mutating request whose `Origin`
-does not match `Host`. It must also send `X-Forwarded-Proto`, which marks the
-session cookie `Secure` when the request arrived over HTTPS.
+Terminate TLS at the proxy and forward to `127.0.0.1:8765`. A write (POST,
+PUT, DELETE) is accepted when the browser's `Origin` hostname matches the
+request's `Host` hostname, so a dropped default port or an extra `:443` is
+fine. If the proxy replaces `Host` with the loopback address it forwards to,
+name the public address once, either with `--allow-origin` or in the env file:
+
+```sh
+sudo ./install.sh --update --allow-origin https://quadlets.example.com
+# or run the server directly
+quadlet-manager serve --system --allow-origin https://quadlets.example.com
+# or set it in /etc/quadlet-manager.env and restart the service
+QUADLET_MANAGER_ALLOW_ORIGIN=https://quadlets.example.com
+```
+
+`X-Forwarded-Host` is honoured as well. The proxy must also send
+`X-Forwarded-Proto`, which marks the session cookie `Secure` when the request
+arrived over HTTPS.
 
 nginx (Debian's 1.22 syntax):
 
@@ -172,7 +185,8 @@ server {
 ```
 
 Use `$http_host`, not `$host`: `$host` drops a non-default port, while the
-browser's `Origin` keeps it, and the request would be refused as cross-origin.
+browser's `Origin` keeps it. Only the hostname is compared, so either form is
+accepted now, but `$http_host` keeps the logs accurate.
 The long timeouts cover image pulls and registry checks, which can outlast the
 60-second default.
 

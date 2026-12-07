@@ -60,6 +60,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 8765
     token: str = ""
+    allow_origins: list[str] = field(default_factory=list)
     podman: list[str] = field(default_factory=lambda: ["podman"])
     systemctl: list[str] = field(default_factory=lambda: ["systemctl"])
     journalctl: list[str] = field(default_factory=lambda: ["journalctl"])

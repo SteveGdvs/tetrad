@@ -24,6 +24,7 @@ from quadlet_manager.config import Config
 from quadlet_manager.contexts import build_contexts
 from quadlet_manager.manager import Manager
 from quadlet_manager.service import Service, ServiceError, _group_ownership, _pod_ownership
+from quadlet_manager.server import origin_allowed
 from quadlet_manager.registry import (
     ImageRef,
     RemoteManifest,
@@ -681,6 +682,42 @@ class ReplaceImageLineTests(unittest.TestCase):
     def test_continuation_is_left_alone(self):
         text = "[Container]\nImage=x:1 \\\n  more\n"
         self.assertIsNone(_replace_image_line(text, "x:2"))
+
+
+class OriginTests(unittest.TestCase):
+    """The CSRF check has to survive a proxy rewriting the Host header."""
+
+    def test_missing_origin_is_fine(self):
+        self.assertTrue(origin_allowed(None, "127.0.0.1:8765"))
+
+    def test_same_host(self):
+        self.assertTrue(origin_allowed("http://127.0.0.1:8765", "127.0.0.1:8765"))
+
+    def test_default_port_is_ignored(self):
+        # The browser drops :443, some proxies add it back to Host.
+        self.assertTrue(origin_allowed("https://quadlets.example.com", "quadlets.example.com:443"))
+        self.assertTrue(origin_allowed("http://quadlets.example.com", "quadlets.example.com:80"))
+
+    def test_forwarded_host_is_used(self):
+        self.assertTrue(origin_allowed("https://quadlets.example.com", "127.0.0.1:8765",
+                                       forwarded="quadlets.example.com"))
+
+    def test_allow_list_covers_a_rewritten_host(self):
+        self.assertTrue(origin_allowed("https://qm.example.com:8443", "127.0.0.1:8765",
+                                       extra=["https://qm.example.com"]))
+        self.assertFalse(origin_allowed("https://qm.example.com", "127.0.0.1:8765",
+                                        extra=["https://other.example.com"]))
+
+    def test_another_site_is_refused(self):
+        self.assertFalse(origin_allowed("https://evil.example", "quadlets.example.com"))
+
+    def test_null_origin_is_refused_without_a_token(self):
+        self.assertFalse(origin_allowed("null", "quadlets.example.com"))
+
+    def test_null_origin_is_accepted_with_a_token(self):
+        # A privacy extension or a sandboxed frame hides the origin. With a
+        # token the SameSite=Strict cookie cannot arrive from another site.
+        self.assertTrue(origin_allowed("null", "quadlets.example.com", allow_null=True))
 
 
 class ReferenceTests(unittest.TestCase):

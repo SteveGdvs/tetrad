@@ -13,6 +13,20 @@ from .quadlets import find_quadlet_bin
 from .service import Service
 
 
+def _allow_origins(args: argparse.Namespace) -> list[str]:
+    """Origins accepted besides the request's own Host.
+
+    A proxy that rewrites ``Host`` (to the loopback address it forwards to)
+    leaves the browser's ``Origin`` pointing at the public name. Those two can
+    never match, so the public name has to be named once, either with
+    ``--allow-origin`` or ``QUADLET_MANAGER_ALLOW_ORIGIN`` (comma separated).
+    """
+    values = list(getattr(args, "allow_origin", None) or [])
+    env = os.environ.get("QUADLET_MANAGER_ALLOW_ORIGIN", "")
+    values.extend(part.strip() for part in env.split(",") if part.strip())
+    return values
+
+
 def build_config(args: argparse.Namespace) -> Config:
     scope = args.scope
     if scope == "auto":
@@ -35,6 +49,7 @@ def build_config(args: argparse.Namespace) -> Config:
         host=getattr(args, "host", "127.0.0.1"),
         port=getattr(args, "port", 8765),
         token=getattr(args, "token", "") or os.environ.get("QUADLET_MANAGER_TOKEN", ""),
+        allow_origins=_allow_origins(args),
         podman=args.podman.split(),
         systemctl=args.systemctl.split(),
         journalctl=args.journalctl.split(),
@@ -300,6 +315,9 @@ def main(argv: list[str] | None = None) -> int:
                        help="address to bind (default: 127.0.0.1:8765)")
     serve.add_argument("--token", default="", metavar="TOKEN",
                        help="require this token for access (or set QUADLET_MANAGER_TOKEN)")
+    serve.add_argument("--allow-origin", action="append", metavar="ORIGIN",
+                       help="accept writes from this origin as well, for a proxy that "
+                            "rewrites Host (repeatable; also QUADLET_MANAGER_ALLOW_ORIGIN)")
     serve.set_defaults(func=cmd_serve)
 
     listing = sub.add_parser("list", help="list quadlet units and their state")

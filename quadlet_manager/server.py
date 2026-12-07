@@ -59,6 +59,55 @@ def login_page(error: str = "") -> bytes:
     return LOGIN_PAGE.replace("{{ERROR}}", error).encode("utf-8")
 
 
+def _hostname(value: str) -> str:
+    """Hostname part of a Host header or an Origin URL, lower-cased."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if "//" not in value:
+        value = "//" + value
+    try:
+        return (urllib.parse.urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def origin_allowed(origin: str | None, host: str, forwarded: str = "",
+                   extra: list[str] | None = None, allow_null: bool = False) -> bool:
+    """True when a write comes from the page the app itself served.
+
+    Browsers send ``Origin`` on POST/PUT/DELETE, and it disagrees with ``Host``
+    as soon as a proxy is involved: the browser drops a default port, or the
+    proxy rewrites the header to the loopback address it forwards to. Comparing
+    only the hostname accepts those cases while still refusing a request
+    started by another site, which is the whole point of the check.
+    ``X-Forwarded-Host`` and an explicit allow-list cover a proxy that replaces
+    ``Host`` completely.
+
+    ``Origin: null`` is what a browser sends when it hides the address: a
+    sandboxed frame, a page opened from a file, or a privacy extension that
+    strips it. ``allow_null`` accepts it for an installation that has a token,
+    because the session cookie is ``SameSite=Strict`` and another site cannot
+    make the browser send it, so the token is the gate either way.
+    """
+    if not origin:
+        return True
+    if origin.strip().lower() == "null":
+        return allow_null
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    source = parsed.hostname.lower()
+    candidates = {_hostname(host), _hostname(forwarded.split(",")[0] if forwarded else "")}
+    for item in extra or []:
+        candidates.add(_hostname(item))
+    candidates.discard("")
+    return source in candidates
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = f"quadlet-manager/{__version__}"
     protocol_version = "HTTP/1.1"
@@ -148,21 +197,34 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(supplied, token)
 
     def _check_origin(self) -> bool:
-        origin = self.headers.get("Origin")
-        if not origin:
-            return True
-        host = self.headers.get("Host") or ""
-        try:
-            parsed = urllib.parse.urlsplit(origin)
-        except ValueError:
-            return False
-        return parsed.netloc == host
+        return origin_allowed(
+            self.headers.get("Origin"),
+            self.headers.get("Host") or "",
+            self.headers.get("X-Forwarded-Host") or "",
+            self.app.config.allow_origins,
+            allow_null=bool(self.app.config.token),
+        )
 
     def _guard(self) -> bool:
         self._cached_body = b""
         if self.command in ("POST", "PUT", "DELETE", "PATCH"):
             if not self._check_origin():
-                self._error("cross-origin request refused", 403)
+                origin = self.headers.get("Origin")
+                log.warning(
+                    "refused cross-origin %s: Origin %r, Host %r, X-Forwarded-Host %r",
+                    self.path, origin, self.headers.get("Host"),
+                    self.headers.get("X-Forwarded-Host"),
+                )
+                if (origin or "").strip().lower() == "null":
+                    hint = ("the browser hid the address it came from; that is accepted "
+                            "only when a token is configured")
+                else:
+                    hint = "behind a proxy, pass the public name with --allow-origin"
+                self._error(
+                    "cross-origin request refused: Origin %s, Host %s (%s)."
+                    % (origin, self.headers.get("Host"), hint),
+                    403,
+                )
                 return False
             if not self._drain():
                 return False
