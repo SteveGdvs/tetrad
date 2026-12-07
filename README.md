@@ -10,6 +10,19 @@ It is a single Python package with no third-party dependencies. It talks to
 `podman`, `systemctl`, `journalctl` and the registry HTTP API directly, so it
 works on a stock Debian install with podman and python3.
 
+## Status
+
+This is a personal tool built in collaboration with AI coding assistants —
+"vibe coded", as the phrase goes. Everything described below runs on a real
+host and has been exercised there, but it has not had a formal code review, a
+security audit, or long production use. Read it before you trust it with units
+that matter.
+
+It is provided as is, without warranty of any kind, express or implied,
+including any warranty of merchantability or fitness for a particular purpose.
+You are responsible for what it changes on your host. It makes a backup before
+editing a unit, but keep your own backups as well.
+
 ## What it does
 
 - Discovers `.container`, `.kube`, `.pod`, `.network`, `.volume`, `.build`,
