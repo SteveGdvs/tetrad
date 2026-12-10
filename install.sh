@@ -89,6 +89,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "$PURGE" -eq 1 ] && [ "$UNINSTALL" -eq 0 ]; then
+  echo "--purge only applies together with --uninstall" >&2
+  exit 2
+fi
+
 if [ "$MODE" = "user" ] && [ "$ALL_USERS" -eq 1 ]; then
   echo "--all-users is a system-mode option; it needs root to read other homes" >&2
   exit 1
@@ -129,6 +134,7 @@ fi
 load_manifest() {
   [ -f "$MANIFEST" ] || return 0
   while IFS='=' read -r key value; do
+    value=${value%$'\r'}
     case "$key" in
       PREFIX) if [ "$PREFIX_SET" -eq 0 ]; then PREFIX="$value"; fi ;;
       STATE) if [ "$STATE_SET" -eq 0 ]; then STATE="$value"; fi ;;
@@ -144,18 +150,33 @@ load_manifest() {
   done < "$MANIFEST"
 }
 
+remove_install() {
+  # unit prefix bin envfile manifest state label
+  local unit=$1 prefix=$2 bin=$3 envfile=$4 manifest=$5 state=$6 label=$7
+  local name
+  name=$(basename "$unit")
+  "${SYSTEMCTL[@]}" disable --now "$name" 2>/dev/null || true
+  rm -f "$unit"
+  "${SYSTEMCTL[@]}" daemon-reload 2>/dev/null || true
+  rm -rf "$prefix"
+  rm -f "$bin" "$envfile" "$manifest"
+  if [ "$PURGE" -eq 1 ]; then
+    rm -rf "$state"
+    echo "$label removed, including $state."
+  else
+    echo "$label removed. Backups are kept in $state/backups."
+  fi
+  if "${SYSTEMCTL[@]}" is-active --quiet "$name" 2>/dev/null; then
+    echo "warning: $name is still running; stop it with '${SYSTEMCTL[*]} stop $name'." >&2
+  fi
+}
+
 if [ "$UNINSTALL" -eq 1 ]; then
   load_manifest
-  "${SYSTEMCTL[@]}" disable --now tetrad.service 2>/dev/null || true
-  rm -f "$UNIT"
-  "${SYSTEMCTL[@]}" daemon-reload 2>/dev/null || true
-  rm -rf "$PREFIX"
-  rm -f "$BIN" "$ENVFILE" "$MANIFEST"
-  if [ "$PURGE" -eq 1 ]; then
-    rm -rf "$STATE"
-    echo "Tetrad removed, including $STATE."
+  if [ -f "$UNIT" ] || [ -d "$PREFIX" ] || [ -f "$BIN" ] || [ -f "$MANIFEST" ]; then
+    remove_install "$UNIT" "$PREFIX" "$BIN" "$ENVFILE" "$MANIFEST" "$STATE" "Tetrad"
   else
-    echo "Tetrad removed. Backups are kept in $STATE/backups."
+    echo "Nothing to remove: no install found at $UNIT or $MANIFEST." >&2
   fi
   exit 0
 fi
