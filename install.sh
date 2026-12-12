@@ -131,6 +131,12 @@ load_manifest() {
   [ -f "$MANIFEST" ] || return 0
   while IFS='=' read -r key value; do
     value=${value%$'\r'}
+    # A manifest written by an earlier version kept the quoting it used in the
+    # unit file, so PREFIX="/opt/tetrad" arrives with the quotes attached.
+    # systemd takes those literally, so drop one matching pair here.
+    case "$value" in
+      \"*\") value=${value#\"}; value=${value%\"} ;;
+    esac
     case "$key" in
       PREFIX) if [ "$PREFIX_SET" -eq 0 ]; then PREFIX="$value"; fi ;;
       STATE) if [ "$STATE_SET" -eq 0 ]; then STATE="$value"; fi ;;
@@ -194,6 +200,23 @@ if [ -n "$MANIFEST_MODE" ] && [ "$MANIFEST_MODE" != "$MODE" ]; then
   exit 1
 fi
 
+# systemd does not unquote path settings, so a directory with a space cannot be
+# written into the unit at all. Say so now instead of failing at daemon-reload.
+for path in "$PREFIX" "$STATE" "$UNIT"; do
+  case "$path" in
+    *[[:space:]]*)
+      echo "cannot use a path with whitespace: $path" >&2
+      echo "systemd does not unquote WorkingDirectory=, so the unit would not load." >&2
+      exit 1
+      ;;
+    *\"*)
+      echo "cannot use a path containing a double quote: $path" >&2
+      echo "systemd does not unquote WorkingDirectory=, so the quote would become part of the path." >&2
+      exit 1
+      ;;
+  esac
+done
+
 if ! command -v python3 >/dev/null 2>&1; then
   echo "python3 is required (apt install python3)" >&2
   exit 1
@@ -255,19 +278,22 @@ if [ "$TOKEN_SET" -eq 1 ]; then
     rm -f "$ENVFILE"
   fi
 fi
-if [ -f "$ENVFILE" ]; then
-  ENVLINE="EnvironmentFile=$ENVFILE"
-else
-  ENVLINE=""
-fi
+# The line is written whether or not the file exists now: with the optional-file
+# dash, a token added later is read, and one removed later does not break the
+# unit. Emitting it only when the file happened to exist makes both cases depend
+# on how the first install was run.
+ENVLINE="EnvironmentFile=-$ENVFILE"
 
 if [ -f "$UNIT" ]; then
   cp -f "$UNIT" "$UNIT.tetrad-old"
 fi
 
 # The unit is the setting surface: each generated value becomes an
-# Environment= line. systemd parses the quotes itself, which keeps a prefix or
-# a state path with spaces working.
+# Environment= line, where systemd parses quotes itself so a state path with
+# spaces still reads as one value. Path settings are the opposite: systemd does
+# not unquote them, so WorkingDirectory="/opt/tetrad" is a dead unit (the quotes
+# become part of the path). Paths therefore stay bare, which also means a
+# prefix cannot contain spaces; the check above refuses one.
 TETRAD_SCOPE_VALUE=$([ "$MODE" = "user" ] && echo user || echo system)
 case "$BIND" in
   \[*\]) LISTEN="$BIND:$PORT" ;;
@@ -290,7 +316,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory="$PREFIX"
+WorkingDirectory=$PREFIX
 Environment=PYTHONUNBUFFERED=1
 Environment="TETRAD_SCOPE=$TETRAD_SCOPE_VALUE"
 Environment="TETRAD_STATE_DIR=$STATE"
@@ -315,6 +341,12 @@ rollback() {
   fi
   if [ -f "$UNIT.tetrad-old" ]; then
     mv -f "$UNIT.tetrad-old" "$UNIT"
+  elif [ "$HAD_OLD" -eq 0 ]; then
+    # A first install that fails must not leave an enabled unit behind:
+    # systemd would keep trying to start a service nobody has configured.
+    # Disable first, while the [Install] section is still there to read.
+    "${SYSTEMCTL[@]}" disable tetrad.service >/dev/null 2>&1 || true
+    rm -f "$UNIT"
   fi
   "${SYSTEMCTL[@]}" daemon-reload 2>/dev/null || true
   "${SYSTEMCTL[@]}" restart tetrad.service 2>/dev/null || true
@@ -322,8 +354,26 @@ rollback() {
     echo "previous version restored" >&2
   else
     echo "installation did not complete" >&2
+    echo "the program files are at $PREFIX; nothing was enabled" >&2
   fi
 }
+
+# systemd is the only honest judge of the unit it will read, so let it check the
+# file before anything is activated. A quoted path setting is the failure this
+# catches: it looks fine to a shell and kills the unit at load time.
+if grep -qE '^(WorkingDirectory|ReadWritePaths|RuntimeDirectory|StateDirectory|User|Group|EnvironmentFile)=.*"' "$UNIT"; then
+  echo "internal error: a quoted path setting in $UNIT" >&2
+  rollback
+  exit 1
+fi
+if command -v systemd-analyze >/dev/null 2>&1; then
+  if ! ANALYZE=$(systemd-analyze verify "$UNIT" 2>&1); then
+    printf '%s\n' "$ANALYZE" >&2
+    echo "systemd refuses the generated unit; the previous state was kept" >&2
+    rollback
+    exit 1
+  fi
+fi
 
 if [ "$UPDATE" -eq 1 ]; then
   echo "Updating ${OLD_VERSION:-unknown} -> ${NEW_VERSION:-unknown}"
@@ -338,6 +388,8 @@ if ! "${SYSTEMCTL[@]}" enable tetrad.service; then
   exit 1
 fi
 if ! "${SYSTEMCTL[@]}" restart tetrad.service; then
+  # Show what systemd thinks is wrong instead of leaving a bare failure.
+  { "${SYSTEMCTL[@]}" status tetrad.service --no-pager -l 2>&1 | head -n 12 >&2; } || true
   rollback
   exit 1
 fi
