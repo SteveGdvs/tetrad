@@ -425,8 +425,11 @@ def backup(config: Config, path: Path) -> Path | None:
 
 
 def _prune_backups(config: Config) -> None:
+    # TETRAD_BACKUP_KEEP sets the number of sets kept; the newest one always
+    # survives, because it holds the copy that was just written.
+    keep = max(1, config.backup_keep)
     dirs = sorted((p for p in config.backup_dir.glob("*") if p.is_dir()), key=lambda p: p.name)
-    for old in dirs[: max(0, len(dirs) - 20)]:
+    for old in dirs[: max(0, len(dirs) - keep)]:
         shutil.rmtree(old, ignore_errors=True)
 
 

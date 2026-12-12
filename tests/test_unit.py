@@ -724,6 +724,27 @@ class OriginTests(unittest.TestCase):
         self.assertTrue(origin_allowed("null", "quadlets.example.com", allow_null=True))
 
 
+class BackupRetentionTests(unittest.TestCase):
+    def make_sets(self, root: Path, count: int) -> Path:
+        backups = root / "backups"
+        for index in range(count):
+            (backups / f"20260101-00000{index}-000").mkdir(parents=True)
+        return backups
+
+    def test_keeps_the_configured_number_of_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backups = self.make_sets(Path(tmp), 5)
+            quadlets._prune_backups(Config(scope="system", state_dir=Path(tmp), backup_keep=2))
+            self.assertEqual(sorted(p.name for p in backups.iterdir()),
+                             ["20260101-000003-000", "20260101-000004-000"])
+
+    def test_zero_still_keeps_the_newest_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backups = self.make_sets(Path(tmp), 3)
+            quadlets._prune_backups(Config(scope="system", state_dir=Path(tmp), backup_keep=0))
+            self.assertEqual([p.name for p in backups.iterdir()], ["20260101-000002-000"])
+
+
 class ReferenceTests(unittest.TestCase):
     """The generator needs the files a unit names, not just the unit."""
 
