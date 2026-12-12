@@ -1,16 +1,16 @@
 # Tetrad
 
-A single-host manager for podman quadlet units: a web UI and CLI that list every
-quadlet file, show the systemd and container state behind it, check registries
-for newer tags and digests, and edit units with validation and a backup. Python
+A single-host manager for podman quadlet units: a web UI that lists every
+quadlet file, shows the systemd and container state behind it, checks registries
+for newer tags and digests, and edits units with validation and a backup. Python
 3.11+, standard library only — no pip install, no build step, no CI.
 
 ## Layout
 
 | Path | Role |
 | --- | --- |
-| `tetrad/__main__.py` | CLI entry (`python3 -m tetrad`); subcommands serve, list, check, update, logs, validate, dirs |
-| `tetrad/config.py` | `Config` dataclass, default quadlet dirs and state dir |
+| `tetrad/__main__.py` | web entry point (`python3 -m tetrad`); no subcommands |
+| `tetrad/config.py` | `Config` dataclass, `Config.from_env()`, default quadlet dirs and state dir |
 | `tetrad/quadlets.py` | Unit discovery and parsing, `NAME_RE`, generator detection |
 | `tetrad/system.py` | podman, systemctl and journalctl wrappers |
 | `tetrad/registry.py` | Image refs, tag classification, registry HTTP client |
@@ -24,7 +24,7 @@ for newer tags and digests, and edit units with validation and a backup. Python
 ## Run
 
 ```bash
-# 96 unit tests; there is no linter and no CI
+# 134 unit tests; there is no linter and no CI
 python3 -m unittest discover -s tests -p "test_*.py"
 # The UI without podman: fake binaries, sample quadlets, temporary state
 python3 tests/demo_server.py --listen 127.0.0.1:8819
@@ -40,15 +40,23 @@ On the Debian host the same code runs as an installed service:
 
 ```bash
 sudo ./install.sh --all-users     # /opt/tetrad, tetrad.service, /var/lib/tetrad
-tetrad list --system
-tetrad check --system --fail-on-updates
-tetrad update <unit-or-pod> [--tag TAG]
-tetrad validate /etc/containers/systemd/foo.container
-tetrad dirs --system
+systemctl status tetrad -n 50
+systemctl cat tetrad              # the Environment= lines are the configuration
+```
+
+The program takes no arguments. From a checkout, or from `/opt/tetrad`:
+
+```bash
+sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
 ```
 
 ## Conventions
 
+- **Configuration is `TETRAD_*` environment variables.** There is no
+  command-line interface: `python3 -m tetrad` takes no arguments and exits 2 on
+  anything else. The installer writes generated settings into the unit's
+  `Environment=` lines and keeps the token and manual overrides in
+  `/etc/tetrad.env`, which wins where both set the same variable.
 - **Standard library only, argv lists, never `shell=True`.** No requirements
   file, no pip; `podman`, `systemctl`, `journalctl` and the registry are reached
   over argv and HTTP, with command prefixes split once from config.
@@ -77,21 +85,28 @@ tetrad dirs --system
 - **e2e needs the demo server, and its state file is git-ignored.**
   `e2e_api.py` and `e2e_multi.py` talk to a running `demo_server.py`; the fake
   systemctl writes `tests/fakebin/fake-state.json`, which never gets committed.
-- **The development box is Windows, with no quadlet generator.** `dirs` prints
-  `\var\lib\tetrad` and calls nonexistent directories writable; `validate` does
-  static checks only and can pass a file the real generator later rejects (the
-  authentik pod members needed their pod file in the temp dir). Judge paths on
-  the Debian host; `install.sh` cannot run here.
+- **The development box is Windows, with no quadlet generator.** The default
+  state path prints as `\var\lib\tetrad` and nonexistent directories count as
+  writable; `validate` does static checks only and can pass a file the real
+  generator later rejects (the authentik pod members needed their pod file in
+  the temp dir). Judge paths on the Debian host; `install.sh` cannot run here.
 - **Non-loopback binds need a token.** Behind a proxy that rewrites `Host`, also
   pass `--allow-origin URL` or `TETRAD_ALLOW_ORIGIN`, otherwise every write
   returns `cross-origin request refused`.
 - **Vendored quadlet dirs are read-only.** `/usr/share/containers/systemd` and
   `/run/containers/systemd` are listed but never editable; only
   `/etc/containers/systemd` and the per-user dirs are.
-- **Majors are never auto-crossed.** `update --all` and "Update all" apply patch
-  and minor steps only (plus digest republishes); a pod update pulls every member
-  first, rewrites every `Image=`, then restarts once. `--tag` applies to all
-  members, so use it only on single-family pods.
+- **Majors are never crossed by default.** A one-click update, and every image
+  in a pod update, takes `recommended` — the newest patch or minor step, plus
+  digest republishes. A pod update pulls every member first, rewrites every
+  `Image=`, then restarts once. The detail page's tag picker applies an
+  explicitly chosen major to that one unit and restarts only it; **Update pod**
+  still stays on the recommended tag.
+- **A user context needs `systemctl --user`.** `Config.systemctl_argv()` appends
+  it, and `Service` must build `Systemd` from that rather than from the bare
+  prefix. The fake binaries ignore arguments, so only a printed prefix or a real
+  host shows the difference; a rootless unit answered by the system manager
+  reads as `not-found` and every start/stop/daemon-reload silently does nothing.
 - **Keep-alive needs the request body drained.** Routes that do not read the body
   must call the drain helper, or the next request on the connection desyncs with
   `Unsupported method '{}GET'`.

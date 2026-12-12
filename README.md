@@ -1,6 +1,6 @@
 # Tetrad
 
-A small web interface and CLI for the podman quadlet units on one host. It lists
+A small web interface for the podman quadlet units on one host. It lists
 every quadlet file, shows whether the container behind it is running, and tells
 you which images have a newer digest in the registry. Unit files can be edited
 from the same page; saving validates the file, reloads systemd, and restarts the
@@ -44,11 +44,9 @@ editing a unit, but keep your own backups as well.
 - Shows the generated unit from `/run/systemd/generator`, so you can see what
   quadlet actually produced.
 - Streams journal output for a unit.
-- Optionally pulls a new image and restarts the unit, one at a time or all at
-  once.
-
-The CLI covers the same ground for scripting: `list`, `check`, `update`,
-`logs`, `validate`, `dirs`.
+- Puts an update chip on the container's row (`minor → 0.11.0`) and a tag picker
+  on its page, so a patch, a minor or a major move is one click.
+- Optionally pulls a new image and restarts the unit.
 
 ## Requirements
 
@@ -245,15 +243,15 @@ updates can use `--update`.
 
 ## Using it
 
-The **Units** tab lists every file, grouped by account. A pod is a group: its
+The units list shows every file, grouped by account. A pod is a group: its
 containers follow `Pod=`, and the volumes and networks it uses are nested
 beneath it. A container outside every pod also becomes a group when it is the
 only user of a volume or network, so a standalone container and its storage are
 listed together. Anything shared by several pods or containers stays in its own
-kind section. A green dot means the unit is active, red means failed. An amber
-dot on the right means the image has an update; on a group row it means the head
-or one of its members does. The account selector above the list filters it to
-one account.
+kind section. A green dot means the unit is active, red means failed. An update
+shows as a chip on the right of the row — `minor → 1.31`, `major → 19`,
+`republished` — and a pod row counts its members instead (`2 updates`). The
+account selector above the list filters it to one account.
 
 ### Updating a pod
 
@@ -270,16 +268,11 @@ rewritten, and the files are backed up before they are touched. The files are
 only changed after every pull has succeeded, so a failed pull leaves the pod
 exactly as it was.
 
-From the shell, the same operation:
-
-```sh
-tetrad update media.pod
-tetrad update media.pod --tag 2026.8.7   # force a specific tag
-```
-
-`tetrad update --all` and the **Update all** button group outdated
-containers by pod, so each pod is pulled and restarted once instead of once per
-container.
+A pod-wide update always takes the recommended tag: the newest one that stays on
+the current major version. A member that should cross a major version is moved
+from that member's own page — open the container, pick `major` in the tag
+picker, press the update button — which rewrites one unit file and restarts one
+unit. A coordinated major move of several members is an **Edit all**.
 
 `podman auto-update` and `AutoUpdate=registry` still work per container; they
 have no pod-level switch, so scheduled automatic updates restart members
@@ -322,8 +315,9 @@ The detail page has four tabs, plus **Edit all** on a group head:
 - **Generated unit** — the file quadlet wrote to `/run/systemd/generator`.
 - **Logs** — the last 300 journal lines, with a refresh button.
 
-The **Updates** tab is the reference for what is available. Every container unit
-gets a row, and the registry's tags are sorted into three sizes of change:
+### Update chips and the detail page
+
+The registry's tags are sorted into three sizes of change:
 
 - **patch** stays inside the current major.minor (`2026.8.4 → 2026.8.7`,
   `1.19.0 → 1.19.1`),
@@ -331,26 +325,28 @@ gets a row, and the registry's tags are sorted into three sizes of change:
   17.12-alpine`),
 - **major** crosses the first number (`17.11-alpine → 19.0-alpine`).
 
-The row shows one chip per size that exists, so a unit with both `0.10.6` and
-`0.11.0` published shows both. Containers that share a pod are grouped under
-one header with an **Update pod** button: it pulls every member image first,
-then rewrites the files and restarts the pod once. The status column names the
-step a click would take. **Update** pulls that tag, rewrites `Image=` in the
-unit file (after a backup) and restarts the unit. A single-unit update targets
-the newest tag that stays on the current major version, so a major jump only
-happens when you click its chip.
+A row with an update carries one chip that names the step one click takes and
+the tag it moves to: `patch → 1.27.5`, `minor → 0.11.0`, `major → 19`, or
+`republished` when the tag stayed and its digest moved. A pod row aggregates
+its containers instead: `1 update` or `3 updates`, coloured by the biggest step
+among them, with one `member: tag` line per member in the tooltip. A standalone
+container that heads a group of storage shows its own chip, because that head is
+the unit carrying the image. Rows that are up to date, not pulled, pinned,
+built locally or in error carry no chip; the detail page still states why.
 
-Prereleases are listed for information but never offered: a `3.41.4-rc2` beside
-`3.41.3` shows as "prerelease 3.41.4-rc2 — not offered". Variants are kept
-apart, so an `-alpine` image is never moved to an `-omnibus` tag. When the tag
-itself has not moved but the registry digest has, the row says **republished**
-and the button re-pulls the same tag.
+The chip is a label, not a button: clicking it selects the unit as usual. The
+action lives on the unit's page. **Update to <tag>** takes the recommended step,
+the newest tag that stays on the current major version. When the registry also
+offers a bigger jump, a small picker beside the button lists the patch, minor
+and major candidates; choosing one relabels the button, and the update pulls
+that tag, rewrites `Image=` (after a backup) and restarts the unit. A
+digest-only change has no picker: the button re-pulls the same tag.
 
-**Update all** applies every patch and minor update, one unit at a time (pods
-are pulled as a group and restarted once) and leaves major updates for you to
-pick from the table. The tab also shows whether `podman-auto-update.timer` is
-active and can run `podman auto-update --dry-run` to see what podman itself
-would do.
+Prereleases are reported but never offered, and variants are kept apart, so an
+`-alpine` image is never moved to an `-omnibus` tag.
+
+There is no bulk update: each unit is updated from its own page, and a pod from
+its pod page.
 
 ## Managing every account
 
@@ -373,11 +369,16 @@ The search is recursive, the way Quadlet itself works, so a layout such as
 directory under a quadlet root is treated per account: the system scope ignores
 it, and each user scope reads only its own uid directory plus shared files.
 
-Limit it to specific accounts, or add an account that is not in passwd:
+Limit it to specific accounts, or add an account that is not in passwd, with
+`TETRAD_USERS` — in `/etc/tetrad.env` followed by a restart, or for a one-off
+run:
 
 ```sh
-sudo ./install.sh --all-users --users media,apps
-sudo python3 -m tetrad serve --system --users media=/srv/media
+# /etc/tetrad.env, then: sudo systemctl restart tetrad
+TETRAD_USERS=media,apps
+
+# or one run from a checkout
+sudo env TETRAD_SCOPE=system TETRAD_USERS=media=/srv/media python3 -m tetrad
 ```
 
 An account whose user manager is not running (no login session, no lingering)
@@ -444,44 +445,56 @@ refuses the tag list (for example a mirror that only serves manifests) is not an
 error: the digest comparison still gives the result.
 
 Results are cached in `/var/lib/tetrad/updates-cache.json` for 30
-minutes (`--check-ttl`). A check runs in the background on first start and
+minutes (`TETRAD_CHECK_TTL`). A check runs in the background on first start and
 whenever you press **Check for updates**.
 
-## CLI
+## Configuration
 
-```sh
-tetrad list                     # table of units and their state
-tetrad check                    # update check, no server
-tetrad check --fail-on-updates  # exit 1 if something is outdated
-tetrad update nginx.container   # pull + restart one unit
-tetrad update nginx.container --tag 1.27.5   # move to a specific tag
-tetrad update alice:nginx.container   # the same name in alice's account
-tetrad update --all             # check first, then update what is outdated
-tetrad logs nginx.container -n 100
-tetrad validate nginx.container # lint + generator, no write
-tetrad dirs                     # accounts, search paths, permissions
-```
+There is no command-line interface. `python3 -m tetrad` starts the server and
+takes no arguments; anything else exits 2 with a one-line reminder. Every
+setting is a `TETRAD_*` environment variable. On an installed host the
+installer writes the generated values into the unit's `Environment=` lines and
+keeps the token, plus anything you want to override, in `/etc/tetrad.env`.
 
-`check` is quiet enough for a timer or a monitoring script. Example timer:
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `TETRAD_SCOPE` | `system`, `user` or `auto` | `auto` (root = system, otherwise user) |
+| `TETRAD_QUADLET_DIRS` | search path, split on the system path separator (`:`) | per scope |
+| `TETRAD_STATE_DIR` | backups and update cache | `/var/lib/tetrad` or `~/.local/state/tetrad` |
+| `TETRAD_LISTEN` | `host:port`, an IPv6 address in brackets | `127.0.0.1:8765` |
+| `TETRAD_TOKEN` | access token | empty |
+| `TETRAD_ALLOW_ORIGIN` | extra origins, comma separated | empty |
+| `TETRAD_PODMAN` | podman command prefix | `podman` |
+| `TETRAD_SYSTEMCTL` | systemctl command prefix | `systemctl` |
+| `TETRAD_JOURNALCTL` | journalctl command prefix | `journalctl` |
+| `TETRAD_QUADLET_BIN` | path to the quadlet generator | auto-detected |
+| `TETRAD_INSECURE_REGISTRY` | registries, comma separated | empty |
+| `TETRAD_CHECK_TTL` | seconds an update check stays fresh | `1800` |
+| `TETRAD_READ_ONLY` | `1` disables every write | `0` |
+| `TETRAD_ALL_USERS` | `1` adds every account | `0` |
+| `TETRAD_USERS` | `name` or `name=/home/path`, comma separated | empty |
+| `TETRAD_USER_RUNNER` | prefix for running a command as a user | `runuser -u` |
+| `TETRAD_BACKUP_KEEP` | backup sets retained | `100` |
 
-```ini
-# /etc/systemd/system/quadlet-check.service
-[Unit]
-Description=Check quadlet images for updates
+`TETRAD_LISTEN` accepts `127.0.0.1:8765`, `:8765`, `8765` (loopback) and
+`[::1]:8765`. An IPv6 address without brackets is refused rather than guessed
+at. A command prefix is split the way a shell would split it, so
+`TETRAD_PODMAN='"/opt/podman bin/podman"'` works. A malformed value stops the
+server with `error: …` and exit code 2 instead of a traceback, so the journal
+or `systemctl status tetrad` names the variable that is wrong.
 
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/tetrad check --fail-on-updates
-```
-
-Point `OnFailure=` at a unit that sends you mail or a notification, or run
-`tetrad check --json` and parse it.
+systemd's `EnvironmentFile=` values override `Environment=` values in the unit,
+so the installer writes its generated settings into the unit and leaves the
+token in `/etc/tetrad.env`. That also means an env-file `TETRAD_ALLOW_ORIGIN`
+wins over `--allow-origin` on the installer command line: set a setting in one
+place or the other, not both.
 
 ## Backups and rollback
 
 Every save, delete and restore first copies the current file to
-`/var/lib/tetrad/backups/<timestamp>/<file>`. The 20 newest sets are
-kept. The Edit tab has a backup picker and a Restore button.
+`/var/lib/tetrad/backups/<timestamp>/<file>`. The 100 newest sets are kept
+(`TETRAD_BACKUP_KEEP`); the set just written always survives, whatever the
+number. The Edit tab has a backup picker and a Restore button.
 
 After a save the manager reloads systemd and checks that the unit still loads.
 If the unit was healthy before the edit and systemd now reports
@@ -506,8 +519,8 @@ like any other root tool:
 ## Troubleshooting
 
 **"quadlet generator not found"** — the validation falls back to local checks.
-Install the podman package that ships `/usr/libexec/podman/quadlet`, or pass
-`--quadlet-bin`.
+Install the podman package that ships `/usr/libexec/podman/quadlet`, or set
+`TETRAD_QUADLET_BIN`.
 
 **Units show as `not-found`** — the file may be in a directory quadlet does not
 scan, or the generated unit failed. Check `journalctl -u <name>.service` and
@@ -525,8 +538,8 @@ the rest of the check.
 (vendor units), `/run` (transient), or the process lacks permission. Vendor
 units should be overridden by a file with the same name in `/etc/containers/systemd`.
 
-**Rootless** — run with `--user` as the account that owns the units. The app
-then uses `systemctl --user` and `journalctl --user`.
+**Rootless** — start the app as the account that owns the units with
+`TETRAD_SCOPE=user`. It then uses `systemctl --user` and `journalctl --user`.
 
 ## Limitations
 
@@ -535,6 +548,13 @@ then uses `systemctl --user` and `journalctl --user`.
 - No support for remote podman sockets; it manages the host it runs on.
 - The update check reads manifests, not image configs, so it will not tell you
   what changed inside an image — only that the digest moved.
+- Updates are per unit. There is no "update all", and no command to script one:
+  a scheduled or bulk update is something you would run yourself.
+- Nothing reports the state of `podman-auto-update.timer` and there is no
+  `podman auto-update --dry-run` panel. The Auto-update card only adds or
+  removes `AutoUpdate=registry` on a unit.
+- A pod-wide update stays on the recommended tag; a member's major version is
+  applied from that member's page.
 
 ## Development
 
@@ -550,7 +570,9 @@ python3 tests/e2e_multi.py http://127.0.0.1:8770
 
 `tests/fakebin/` contains stand-ins for podman, systemctl and journalctl that
 answer the same commands the app uses. They make it possible to exercise the
-whole interface on a machine without podman.
+whole interface on a machine without podman. The demo script takes `--listen`
+and `--multi`; the product it starts takes no arguments and is configured
+through `TETRAD_*` variables, which the script sets for it.
 
 ## License
 
