@@ -24,7 +24,7 @@ for newer tags and digests, and edits units with validation and a backup. Python
 ## Run
 
 ```bash
-# 134 unit tests; there is no linter and no CI
+# 139 unit tests; there is no linter and no CI
 python3 -m unittest discover -s tests -p "test_*.py"
 # The UI without podman: fake binaries, sample quadlets, temporary state
 python3 tests/demo_server.py --listen 127.0.0.1:8819
@@ -71,6 +71,10 @@ sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
   current suffix (`-alpine` never mixes with `-omnibus`); shorter tags are
   aliases; prereleases are reported, never offered; digest movement is the
   "republished" fallback.
+- **Colours are tokens.** Every colour in the stylesheet is a `--token` declared
+  twice, once in `:root` (dark) and once in `html[data-theme="light"]`. A new
+  colour is a new pair of values, never a literal in a rule; a literal in a rule
+  is what breaks one theme while the other still looks right.
 - **The UI is one file.** `tetrad/web/index.html` has no build step; keep markup,
   CSS and JavaScript together, and run `node --check` on the extracted script
   when you change it. The server reads it per request, so UI edits need no

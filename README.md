@@ -328,11 +328,24 @@ The registry's tags are sorted into three sizes of change:
 A row with an update carries one chip that names the step one click takes and
 the tag it moves to: `patch → 1.27.5`, `minor → 0.11.0`, `major → 19`, or
 `republished` when the tag stayed and its digest moved. A pod row aggregates
-its containers instead: `1 update` or `3 updates`, coloured by the biggest step
+its containers and says which one moves: `jellyfin → 10.11.11` for a single
+member, `2 updates: jellyfin, sonarr` for several, coloured by the biggest step
 among them, with one `member: tag` line per member in the tooltip. A standalone
 container that heads a group of storage shows its own chip, because that head is
 the unit carrying the image. Rows that are up to date, not pulled, pinned,
 built locally or in error carry no chip; the detail page still states why.
+
+A container whose `Pod=` names a pod that is not in the same set of files is
+still listed on its own, so nothing disappears from the list while its update
+counts in the summary. The **Updates** button beside the filter box, and the
+updates number in the summary bar, narrow the list to the units that need a
+pull. A pod's own page lists its containers with the same chips, so a pod row is
+never the end of the trail.
+
+The interface is dark by default and has a light theme for a bright room; the
+button in the top bar switches and remembers the choice, and a first visit
+follows the operating system. Both themes are drawn from the same colour tokens,
+so they stay in step.
 
 The chip is a label, not a button: clicking it selects the unit as usual. The
 action lives on the unit's page. **Update to <tag>** takes the recommended step,
