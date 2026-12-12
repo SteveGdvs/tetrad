@@ -589,6 +589,7 @@ class VersionTagTests(unittest.TestCase):
         self.assertEqual(found.minor, "0.11.0")
         self.assertEqual(found.level, "minor")
         self.assertEqual(found.recommended, "0.11.0")
+        self.assertEqual(found.recommended_level, "minor")
         self.assertEqual(found.newest, "0.11.0")
 
     def test_already_newest(self):
@@ -615,6 +616,7 @@ class VersionTagTests(unittest.TestCase):
         self.assertEqual(found.major, "19.0-alpine")
         self.assertEqual(found.level, "major")
         self.assertEqual(found.recommended, "17.12-alpine")
+        self.assertEqual(found.recommended_level, "minor")
         self.assertEqual(found.safe, "17.12-alpine")
         self.assertEqual(found.newest, "19.0-alpine")
 
@@ -652,6 +654,17 @@ class VersionTagTests(unittest.TestCase):
         self.assertEqual(found.minor, "")
         self.assertEqual(found.major, "18")
         self.assertEqual(found.safe, "")
+        # There is no safe tag, so one click crosses the major and the label
+        # says so; the row chip and the detail picker both read this.
+        self.assertEqual(found.recommended, "18")
+        self.assertEqual(found.recommended_level, "major")
+
+    def test_major_only_update_is_recommended_as_a_major(self):
+        found = classify_tags("v1.9.0", ["v1.9.0", "v2.0.0"])
+        self.assertEqual(found.major, "v2.0.0")
+        self.assertEqual(found.safe, "")
+        self.assertEqual(found.recommended, "v2.0.0")
+        self.assertEqual(found.recommended_level, "major")
 
     def test_major_minor_tag_follows_its_patch(self):
         found = classify_tags("1.27", ["1.27", "1.27.4", "1.28", "1.31"])

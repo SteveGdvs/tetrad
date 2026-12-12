@@ -74,6 +74,12 @@
   .btn.danger:hover { background: #3a1c1f; }
   .btn.ghost { background: transparent; }
   .btn.small { height: 26px; padding: 0 9px; font-size: 12px; }
+  .tag-picker {
+    height: 30px; padding: 0 7px; border-radius: 7px; border: 1px solid #2a3546;
+    background: #17202c; color: var(--text); cursor: pointer;
+    font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+  }
+  .tag-picker:hover { background: #1d2836; border-color: #36445a; }
   .btn .spin {
     width: 12px; height: 12px; border-radius: 50%; border: 2px solid #ffffff55;
     border-top-color: #fff; animation: spin .7s linear infinite;
@@ -95,21 +101,6 @@
   .stat.bad .bar { background: var(--red); }
   .stat.ok .num { color: var(--green); }
   .stat.ok .bar { background: var(--green); }
-
-  /* ---------- tabs ---------- */
-  .tabs { display: flex; gap: 2px; padding: 12px 18px 0; align-items: center; }
-  .tab {
-    height: 32px; padding: 0 14px; border: 1px solid transparent; border-bottom: none;
-    border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); cursor: pointer;
-    display: inline-flex; align-items: center; gap: 7px; font-weight: 550;
-  }
-  .tab:hover { color: var(--text); }
-  .tab.active { background: var(--panel); border-color: var(--border); color: var(--text); }
-  .tab .count {
-    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #2b2413;
-    color: #e3b341; font-size: 11px; display: inline-grid; place-items: center; font-weight: 650;
-  }
-  .tab .count.zero { background: #16202c; color: var(--dim); }
 
   /* ---------- main ---------- */
   main {
@@ -186,10 +177,16 @@
   .badge.build { color: #ffa657; border-color: #5c3a1a; background: #1f1408; }
   .badge.image { color: #ff9bce; border-color: #5d2440; background: #1f0d16; }
   .badge.socket { color: #a5b4c8; }
-  .updot {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--amber); flex: none; margin-top: 7px;
-    box-shadow: 0 0 0 3px #d2992220;
+  .upbadge {
+    display: inline-flex; align-items: center; flex: none; margin-top: 3px;
+    padding: 2px 7px; border-radius: 6px; border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 10.5px; font-weight: 650;
+    white-space: nowrap; background: #0f1620; color: var(--muted);
   }
+  .upbadge.patch { border-color: #24532c; background: #0d1f14; color: var(--green); }
+  .upbadge.minor { border-color: #574316; background: #1f1808; color: var(--amber); }
+  .upbadge.major { border-color: #5a2a2a; background: #200f0f; color: var(--red); }
+  .upbadge.digest { border-color: #1d4a52; background: #0c1e21; color: var(--cyan); }
   .empty { color: var(--dim); text-align: center; padding: 40px 16px; line-height: 1.7; }
   .empty code { color: var(--muted); font-family: var(--mono); font-size: 11px; }
 
@@ -283,49 +280,13 @@
     max-height: 420px; white-space: pre-wrap; color: #b9c8da; margin: 0;
   }
 
-  /* ---------- updates view ---------- */
-  .updates-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
-  .updates-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
-  table.upd { width: 100%; border-collapse: collapse; }
-  table.upd th {
-    text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .8px;
-    color: var(--dim); padding: 9px 12px; border-bottom: 1px solid var(--border-soft); font-weight: 700;
-  }
-  table.upd td { padding: 9px 12px; border-bottom: 1px solid #141c26; vertical-align: middle; }
-  table.upd tr:hover td { background: #0e151d; }
+  /* ---------- update state ---------- */
   .mono { font-family: var(--mono); font-size: 11.5px; }
-  .digest { color: var(--muted); }
-  .tag { color: #79b8ff; }
   .upd-state { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .4px; }
   .upd-state.available { color: var(--amber); }
   .upd-state.ok { color: var(--green); }
   .upd-state.unknown { color: var(--red); }
   .upd-state.muted { color: var(--muted); }
-  .upd-state.patch { color: var(--green); }
-  .upd-state.minor { color: var(--amber); }
-  .upd-state.major { color: var(--red); }
-  .upd-state.digest { color: var(--cyan); }
-  .upd-chip {
-    display: inline-block; margin: 2px 5px 2px 0; padding: 3px 8px; border-radius: 7px;
-    border: 1px solid var(--border); background: #0f1620; color: var(--text);
-    font-family: var(--mono); font-size: 11.5px; font-weight: 600; cursor: pointer; line-height: 1.5;
-  }
-  .upd-chip:hover { filter: brightness(1.35); }
-  .upd-chip.patch { border-color: #24532c; background: #0d1f14; color: var(--green); }
-  .upd-chip.minor { border-color: #574316; background: #1f1808; color: var(--amber); }
-  .upd-chip.major { border-color: #5a2a2a; background: #200f0f; color: var(--red); }
-  .upd-chip.digest { border-color: #1d4a52; background: #0c1e21; color: var(--cyan); }
-  .upd-note { display: block; margin-top: 2px; color: var(--dim); font-size: 11px; }
-  .upd tr.upd-group td {
-    background: #0e151d; border-top: 1px solid var(--border);
-    padding-top: 8px; padding-bottom: 8px;
-  }
-  .upd tr.upd-group:hover td { background: #0e151d; }
-  .upd tr.upd-group .pod-name { font-weight: 650; margin: 0 8px; }
-  .upd tr.child td:nth-child(2) { padding-left: 26px; }
-  .upd tr.child td:nth-child(2) .mono::before { content: "└ "; }
-  .timer-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 18px; border-top: 1px solid var(--border-soft); }
-  .timer-box .t { color: var(--muted); font-size: 12px; }
 
   /* ---------- modal / toast ---------- */
   .toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
@@ -382,10 +343,6 @@
 </header>
 
 <div class="summary" id="summary"></div>
-<div class="tabs">
-  <button class="tab active" id="tab-units" data-view="units">Units</button>
-  <button class="tab" id="tab-updates" data-view="updates">Updates <span class="count zero" id="upd-count">0</span></button>
-</div>
 
 <main id="main">
   <aside class="panel list-panel">
@@ -412,7 +369,6 @@ const S = {
   tab: "overview",
   dirty: false,
   logs: null,
-  dryrun: null,
   checkTimer: null,
   batch: null,
   batchText: {},
@@ -457,15 +413,6 @@ async function refresh() {
     renderSummary();
     renderList();
     renderTop();
-    if (S.route.view === "updates") {
-      const busy = S.data?.check?.running && $("#detail").dataset.rendered === "updates";
-      if (busy) {
-        const b = $("#u-check");
-        if (b) b.textContent = `Checking ${S.data.check.done}/${S.data.check.total}`;
-      } else {
-        renderUpdates();
-      }
-    }
   } catch (e) {
     toast(e.message, "err");
   }
@@ -506,10 +453,6 @@ function renderTop() {
   $("#lastcheck").innerHTML = stamp
     ? `checked <b>${esc(timeAgo(stamp))}</b>`
     : "not checked yet";
-  const count = d.summary?.updates || 0;
-  const badge = $("#upd-count");
-  badge.textContent = count;
-  badge.className = "count" + (count ? "" : " zero");
 }
 
 function renderSummary() {
@@ -540,10 +483,58 @@ function groupSummary(kids) {
   return parts.join(" · ") || "no members";
 }
 
+const LEVEL_RANK = { major: 0, minor: 1, patch: 2, digest: 3 };
+
+function updateLevel(u) {
+  const tags = u.update?.updates || {};
+  return tags.recommended_level || u.update?.level || (u.update?.digest_moved ? "digest" : "");
+}
+
+function updateTag(u) {
+  const tags = u.update?.updates || {};
+  return tags.recommended || tags.safe || u.update?.newer_tag || "";
+}
+
+function updateChip(u) {
+  if (u.update?.state !== "update-available") return "";
+  const level = updateLevel(u) || "update";
+  const tag = updateTag(u);
+  let text, title;
+  if (tag) {
+    text = `${level} → ${tag}`;
+    title = `Update available: ${tag}`;
+  } else if (u.update?.digest_moved) {
+    text = "republished";
+    title = "Same tag, new digest";
+  } else {
+    text = "update";
+    title = "Update available";
+  }
+  return `<span class="upbadge ${esc(level)}" title="${esc(title)}" aria-label="${esc(title)}">${esc(text)}</span>`;
+}
+
+// A pod row counts its members; a standalone container head speaks for itself,
+// because the head is the unit that carries the image.
+function groupChip(block) {
+  const members = [block.head, ...block.total]
+    .filter((u) => u.kind === "container" && u.update?.state === "update-available");
+  if (!members.length) return "";
+  if (block.head.kind !== "pod") return updateChip(block.head);
+
+  const worst = members
+    .map(updateLevel)
+    .sort((a, b) => (LEVEL_RANK[a] ?? 9) - (LEVEL_RANK[b] ?? 9))[0] || "digest";
+  const label = members.length === 1 ? "1 update" : `${members.length} updates`;
+  const lines = members
+    .map((m) => `${m.name}: ${updateTag(m) || "republished"}`)
+    .join("\n");
+  return `<span class="upbadge ${esc(worst)}" title="${esc(lines)}" aria-label="${esc(label + ". " + lines)}">${esc(label)}</span>`;
+}
+
 function unitRow(u, opts = {}) {
   const st = u.status || {};
   const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
-  const hasUpdate = opts.hasUpdate ?? (u.update?.state === "update-available");
+  const chip = opts.chip ?? updateChip(u);
   const selected = S.route.view === "units" && S.route.id === u.id;
   const classes = ["row", opts.child && "child", opts.groupHead && "group-head", selected && "active"].filter(Boolean).join(" ");
   const subtitle = opts.subtitle ?? u.subtitle ?? u.image ?? u.file;
@@ -554,7 +545,7 @@ function unitRow(u, opts = {}) {
         <div class="row-name"><span class="nm">${esc(u.name)}</span><span class="badge ${esc(u.kind)}">${esc(u.kind)}</span></div>
         <div class="row-sub">${esc(subtitle)}</div>
       </div>
-      ${hasUpdate ? `<span class="updot" title="Image update available"></span>` : ""}
+      ${chip}
     </div>`;
 }
 
@@ -619,8 +610,7 @@ function renderList() {
     for (const block of blocks) {
       const desc = block.head.subtitle && block.head.subtitle !== block.head.name ? block.head.subtitle : "";
       const subtitle = [desc, groupSummary(block.total)].filter(Boolean).join(" · ");
-      const hasUpdate = [block.head, ...block.total].some((u) => u.update?.state === "update-available");
-      html += unitRow(block.head, { groupHead: true, subtitle, hasUpdate });
+      html += unitRow(block.head, { groupHead: true, subtitle, chip: groupChip(block) });
       for (const kid of block.kids) html += unitRow(kid, { child: true });
     }
 
@@ -649,7 +639,9 @@ function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, "");
   const [view, ...rest] = raw.split("/");
   const id = rest.length ? decodeURIComponent(rest.join("/")) : null;
-  if (view === "updates") return { view: "updates", id: null };
+  // The Updates tab is gone; an old bookmark lands on the units list, and the
+  // first-unit redirect below takes it from there.
+  if (view === "updates") return { view: "units", id: null };
   if (view === "new") return { view: "new", id: null };
   return { view: "units", id };
 }
@@ -663,11 +655,8 @@ async function onRoute() {
   S.route = parseRoute();
   S.lastHash = location.hash || "#/";
   $("#main").classList.toggle("single", S.route.view !== "units");
-  $("#detail").dataset.rendered = S.route.view;
-  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === S.route.view || (S.route.view === "units" && t.dataset.view === "units")));
   renderList();
 
-  if (S.route.view === "updates") { renderUpdates(); return; }
   if (S.route.view === "new") { renderNew(); return; }
   if (!S.route.id) {
     const first = S.data?.units?.[0];
@@ -708,6 +697,22 @@ function detailHeader() {
   const label = st.ActiveState ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}` : "not loaded";
   const update = d.update?.state === "update-available";
   const tabs = tabsFor(d);
+  // The button takes the recommended step; the picker is how a bigger one is
+  // chosen, so a major move stays a click instead of an edit-the-file job.
+  const tags = d.update?.updates || {};
+  const candidates = ["patch", "minor", "major"].filter((k) => tags[k]);
+  const target = tags.recommended || d.update?.newer_tag || "";
+  const targetLevel = tags.recommended_level && tags.recommended ? tags.recommended_level : "";
+  const picker = d.kind !== "pod" && candidates.length > 1
+    ? `<select class="tag-picker" id="a-tag" aria-label="Update target">${
+        candidates.map((k) => `<option value="${esc(tags[k])}" data-level="${k}" ${tags[k] === target ? "selected" : ""}>${k} ${esc(tags[k])}</option>`).join("")
+      }</select>`
+    : "";
+  const updateBtn = update
+    ? `<button class="btn primary" id="a-update" data-tag="${esc(target)}">${
+        target ? `Update to ${esc(target)}${targetLevel ? ` (${esc(targetLevel)})` : ""}` : "Update image"
+      }</button>`
+    : "";
   return `
     <div class="detail-head">
       <div>
@@ -719,7 +724,7 @@ function detailHeader() {
       </div>
       <div class="detail-actions">
         ${d.kind === "pod" ? `<button class="btn primary" id="a-update-pod">Update pod</button>` : ""}
-        ${update ? `<button class="btn primary" id="a-update" data-tag="${esc(d.update?.updates?.recommended || d.update?.newer_tag || "")}">${(d.update?.updates?.recommended || d.update?.newer_tag) ? `Update to ${esc(d.update.updates?.recommended || d.update.newer_tag)}${d.update?.updates?.recommended_level ? ` (${esc(d.update.updates.recommended_level)})` : ""}` : "Update image"}</button>` : ""}
+        ${picker}${updateBtn}
         <button class="btn" id="a-restart">Restart</button>
         <button class="btn" id="a-stop">Stop</button>
         <button class="btn" id="a-start">Start</button>
@@ -1013,6 +1018,14 @@ function bindDetail() {
     const btn = $("#a-update");
     updateUnit(S.detail.id, btn?.dataset.tag || "");
   });
+  const sel = $("#a-tag");
+  if (sel) sel.addEventListener("change", () => {
+    const btn = $("#a-update");
+    if (!btn) return;
+    const opt = sel.selectedOptions[0];
+    btn.dataset.tag = sel.value;
+    btn.textContent = `Update to ${sel.value}${opt?.dataset.level ? ` (${opt.dataset.level})` : ""}`;
+  });
   on("a-update-pod", () => updatePod(S.detail.id));
   on("a-delete", () => deleteUnit(S.detail));
   on("a-auto", toggleAuto);
@@ -1188,170 +1201,6 @@ async function loadLogs() {
   } catch (e) { toast(e.message, "err"); }
 }
 
-/* ---------- updates view ---------- */
-function renderUpdates() {
-  const d = S.data; if (!d) return;
-  const rows = d.units.filter((u) => u.kind === "container");
-  const upd = rows.filter((u) => u.update?.state === "update-available");
-  const rest = rows.filter((u) => u.update?.state !== "update-available");
-  const rank = { major: 0, minor: 1, patch: 2, digest: 3 };
-  // Order and count by the step a click would actually take, so the table
-  // matches the summary and "Update all". A unit that also has a bigger jump
-  // on offer still shows it as a chip in the Available column.
-  const levelOf = (u) => u.update?.updates?.recommended_level || u.update?.level || "digest";
-  const safeTag = (u) => u.update?.updates?.safe || "";
-  upd.sort((a, b) => (rank[levelOf(a)] ?? 4) - (rank[levelOf(b)] ?? 4) || String(a.name).localeCompare(String(b.name)));
-
-  const counts = { major: 0, minor: 0, patch: 0, digest: 0 };
-  upd.forEach((u) => { counts[levelOf(u)] = (counts[levelOf(u)] || 0) + 1; });
-  const breakdown = ["major", "minor", "patch", "digest"].filter((k) => counts[k])
-    .map((k) => `${counts[k]} ${k === "digest" ? "republished" : k}`).join(" · ");
-
-  const timers = d.timers || {};
-  const timerChips = Object.entries(timers).map(([ctxId, t]) => {
-    const active = t.ActiveState === "active";
-    const note = t.unavailable ? "no user manager" : active ? "auto-update active" : "auto-update off";
-    return `<span class="pill ${active ? "scope" : ""}" title="podman-auto-update.timer">${esc(ctxId)} · ${note}</span>`;
-  }).join("");
-  const dryCtx = (d.contexts || []).map((c) =>
-    `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("");
-
-  const chip = (u, level, tag) =>
-    `<button class="upd-chip ${level}" data-upd="${esc(u.id)}" data-tag="${esc(tag)}"
-       title="Pull ${esc(tag)} and rewrite the unit file">${level} ${esc(tag)}</button>`;
-
-  const row = (u, child = false) => {
-    const up = u.update || {};
-    const st = up.state || "not checked";
-    const tags = up.updates || {};
-    // The label describes the step the button takes; the bigger jump, if any,
-    // is still visible as a chip in the Available column.
-    const level = tags.recommended_level || up.level || "";
-    const cls = st === "update-available" ? (level || "digest") : st === "up-to-date" ? "ok" : (st === "error" || st === "unknown") ? "unknown" : "muted";
-    const label = {
-      "update-available": level === "major" ? "major update" : level === "minor" ? "minor update"
-        : level === "patch" ? "patch update" : "tag republished",
-      "up-to-date": "up to date", "not-pulled": "not pulled", "local-image": "local image",
-      "pinned": "pinned", "no-image": "no image", "error": "error", "unknown": "unknown",
-    }[st] || st;
-    const img = up.image || u.image || "";
-    const colon = img.lastIndexOf(":");
-    const repo = colon > img.lastIndexOf("/") ? img.slice(0, colon) : img;
-    const tag = colon > img.lastIndexOf("/") ? img.slice(colon + 1) : "";
-    const chips = ["patch", "minor", "major"].filter((k) => tags[k]).map((k) => chip(u, k, tags[k])).join("");
-    const moved = st === "update-available" && !chips
-      ? `<button class="upd-chip digest" data-upd="${esc(u.id)}" data-tag="" title="Same tag, new image: pull it and restart">republished</button>` : "";
-    const pre = tags.prerelease ? `<span class="upd-note">prerelease ${esc(tags.prerelease)} — not offered</span>` : "";
-    const newest = tags.newest && tags.newest !== tags[level] ? `<span class="upd-note">newest ${esc(tags.newest)}</span>` : "";
-    const movedNote = up.digest_moved && tags.patch ? `<span class="upd-note">same tag, digest changed</span>` : "";
-    return `<tr${child ? ' class="child"' : ""}>
-      <td><span class="badge ctx">${esc(u.context_label || "system")}</span></td>
-      <td><div style="font-weight:600">${esc(u.name)}</div><div class="mono" style="color:var(--dim)">${esc(String(u.id).split(":").pop())}</div></td>
-      <td class="mono"><span class="tag">${esc(repo)}</span><span class="digest">:${esc(tag)}</span>${movedNote}
-        ${up.error ? `<div style="color:var(--dim);font-size:11px">${esc(up.error)}</div>` : ""}</td>
-      <td>${chips || moved || `<span class="upd-note">—</span>`}${pre}${newest}</td>
-      <td><span class="upd-state ${cls}">${esc(label)}</span></td>
-    </tr>`;
-  };
-
-  // Containers that share a pod are shown under one header, so the whole group
-  // can be moved with a single "Update pod" click instead of one chip each.
-  const podHead = (podId, rows) => {
-    const label = String(podId).split(":").pop();
-    const count = rows.length;
-    return `<tr class="upd-group">
-      <td></td>
-      <td colspan="3"><span class="badge pod">pod</span><span class="pod-name">${esc(label)}</span>
-        <span class="upd-note" style="display:inline">${count} container${count === 1 ? "" : "s"}</span></td>
-      <td><button class="btn small" data-podupd="${esc(podId)}"
-        title="Pull every image in this pod, then restart the pod once">Update pod</button></td>
-    </tr>`;
-  };
-
-  // A pod's rows stay together, and the block sits where its first row would
-  // have sorted, so the level order of the table is unchanged.
-  const blocks = [];
-  const seenPods = new Set();
-  for (const u of upd) {
-    if (!u.pod) { blocks.push({ pod: "", rows: [u] }); continue; }
-    if (seenPods.has(u.pod)) continue;
-    seenPods.add(u.pod);
-    blocks.push({ pod: u.pod, rows: upd.filter((x) => x.pod === u.pod) });
-  }
-
-  $("#detail").innerHTML = `
-    <div class="updates-head">
-      <h2>Image updates</h2>
-      <span class="pill">${upd.length} available</span>
-      ${breakdown ? `<span class="pill">${esc(breakdown)}</span>` : ""}
-      <div class="spacer"></div>
-      <button class="btn primary" id="u-all" ${upd.length ? "" : "disabled"}
-        title="Apply patch and minor updates. Major updates are left for you to pick.">Update all</button>
-      <button class="btn" id="u-check">${d.check?.running ? `Checking ${d.check.done}/${d.check.total}` : "Check now"}</button>
-    </div>
-    <div class="detail-body" style="padding-top:10px">
-      ${upd.length ? "" : `<div class="notice info">No updates found. Tags are compared by version, then the digest for the tag already in use.</div>`}
-      <table class="upd">
-        <thead><tr><th>Account</th><th>Unit</th><th>Image</th><th>Available</th><th>Status</th></tr></thead>
-        <tbody>${blocks.map((b) => (b.pod ? podHead(b.pod, b.rows) : "") + b.rows.map((u) => row(u, Boolean(b.pod))).join("")).join("")}${upd.length && rest.length ? `<tr><td colspan="5" style="padding:8px 12px;color:var(--dim);font-size:11px">UP TO DATE</td></tr>` : ""}${rest.map(row).join("")}</tbody>
-      </table>
-    </div>
-    <div class="timer-box">
-      ${timerChips || `<span class="t">No systemd manager available.</span>`}
-      <div class="spacer"></div>
-      <select id="u-dry-ctx" class="btn small" style="height:26px">${dryCtx}</select>
-      <button class="btn small" id="u-dry">auto-update --dry-run</button>
-    </div>
-    <div id="dryrun"></div>`;
-
-  document.querySelectorAll("[data-upd]").forEach((btn) => btn.addEventListener("click", () => updateUnit(btn.dataset.upd, btn.dataset.tag || "")));
-  document.querySelectorAll("[data-podupd]").forEach((btn) => btn.addEventListener("click", () => updatePod(btn.dataset.podupd)));
-  $("#detail").dataset.rendered = "updates";
-  $("#u-check")?.addEventListener("click", checkNow);
-  $("#u-dry")?.addEventListener("click", async () => {
-    try {
-      const ctx = $("#u-dry-ctx")?.value || "system";
-      const r = await api(`/api/auto-update?context=${encodeURIComponent(ctx)}`);
-      $("#dryrun").innerHTML = `<div style="padding:0 18px 16px"><pre class="out">${esc(r.output || "(no output)")}</pre></div>`;
-    } catch (e) { toast(e.message, "err"); }
-  });
-  $("#u-all")?.addEventListener("click", async () => {
-    const podJobs = new Map();
-    const singles = [];
-    let skipped = 0;
-    for (const u of upd) {
-      const hasSafe = safeTag(u) || u.update?.digest_moved;
-      if (!hasSafe) { skipped++; continue; }
-      if (u.pod) {
-        if (!podJobs.has(u.pod)) podJobs.set(u.pod, []);
-        podJobs.get(u.pod).push(u);
-      } else singles.push(u);
-    }
-    const jobs = [
-      ...[...podJobs.keys()].map((id) => ({ id, pod: true, tag: "" })),
-      ...singles.map((u) => ({ id: u.id, pod: false, tag: safeTag(u) })),
-    ];
-    if (!jobs.length) { toast("Only major updates are left — pick one in the table.", "err"); return; }
-    const parts = [];
-    if (podJobs.size) parts.push(`${podJobs.size} pod${podJobs.size === 1 ? "" : "s"}`);
-    if (singles.length) parts.push(`${singles.length} standalone unit${singles.length === 1 ? "" : "s"}`);
-    let msg = `Pull patch and minor updates and restart ${parts.join(" and ")}?`;
-    if (skipped) msg += `\n\n${skipped} major update${skipped === 1 ? "" : "s"} will be left alone.`;
-    if (!confirm(msg)) return;
-    const btn = $("#u-all"); btn.disabled = true;
-    for (let i = 0; i < jobs.length; i++) {
-      const job = jobs[i];
-      btn.textContent = `Updating ${i + 1}/${jobs.length}${job.pod ? " (pod)" : ""}…`;
-      try {
-        const body = job.tag ? { tag: job.tag } : {};
-        await api(`/api/unit/${encodeURIComponent(job.id)}/update`, { method: "POST", body });
-      } catch (e) { toast(`${job.id}: ${e.message}`, "err"); }
-    }
-    toast("Update run finished.", "ok");
-    await refresh();
-  });
-}
-
 async function checkNow() {
   try { await api("/api/check", { method: "POST", body: {} }); await refresh(); schedulePoll(); }
   catch (e) { toast(e.message, "err"); }
@@ -1438,7 +1287,6 @@ async function renderNew() {
 }
 
 /* ---------- boot ---------- */
-document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => { location.hash = `#/${t.dataset.view}`; }));
 $("#checkbtn").addEventListener("click", checkNow);
 $("#newbtn").addEventListener("click", () => { location.hash = "#/new"; });
 $("#search").addEventListener("input", renderList);

@@ -141,8 +141,9 @@ def main() -> int:
     updates = {u["id"]: (u.get("update") or {}).get("state") for u in state["units"]}
     check("nginx flagged", updates.get("nginx.container") == "update-available", str(updates.get("nginx.container")))
     # A rolling major tag keeps only its major number, so the only newer tag in
-    # the same shape is a new major: 17 -> 19, 7 -> 8. Those are reported, not
-    # applied by "Update all", because there is no safe patch/minor step.
+    # the same shape is a new major: 17 -> 19, 7 -> 8. Those are reported, and a
+    # one-click update leaves them alone, because there is no safe patch or
+    # minor step; the detail page's picker is how one is chosen.
     postgres = next((u for u in state["units"] if u["id"] == "postgres.container"), {})
     check("postgres reports the next major", (postgres.get("update") or {}).get("level") == "major",
           json.dumps((postgres.get("update") or {}).get("updates")))

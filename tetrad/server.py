@@ -256,10 +256,6 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 self._json(self.app.manager.state_payload())
                 return
-            if path == "/api/auto-update":
-                ctx_id = (query.get("context") or ["system"])[0]
-                self._json(self.app.manager.auto_update_dry_run(ctx_id))
-                return
             if path == "/api/template":
                 key = (query.get("template") or ["container"])[0]
                 name = (query.get("name") or ["example"])[0]

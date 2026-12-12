@@ -8,7 +8,6 @@ when only the system context is used.
 from __future__ import annotations
 
 import logging
-import time
 
 from .config import Config
 from .contexts import Context, build_contexts
@@ -25,7 +24,6 @@ class Manager:
         self.services: dict[str, Service] = {
             ctx.id: Service(ctx.config(base)) for ctx in self.contexts
         }
-        self._timer_cache: tuple[float, dict] = (0.0, {})
 
     # -- context plumbing ---------------------------------------------------
 
@@ -65,23 +63,6 @@ class Manager:
         )
 
     # -- state --------------------------------------------------------------
-
-    def timers(self) -> dict:
-        stamp, cached = self._timer_cache
-        if time.time() - stamp < 30:
-            return dict(cached)
-        timers: dict = {}
-        for ctx in self.contexts:
-            if not ctx.manager_running:
-                timers[ctx.id] = {"ActiveState": "", "unavailable": True}
-                continue
-            try:
-                timers[ctx.id] = self.services[ctx.id].systemd.timer()
-            except Exception as exc:  # pragma: no cover - defensive
-                log.warning("cannot read timer for %s: %s", ctx.id, exc)
-                timers[ctx.id] = {"ActiveState": "", "error": str(exc)}
-        self._timer_cache = (time.time(), timers)
-        return dict(timers)
 
     def checked_at(self) -> str:
         stamps = [s.update_checked_at for s in self.services.values() if s.update_checked_at]
@@ -129,7 +110,6 @@ class Manager:
             described["error"] = error
             contexts.append(described)
 
-        timers = self.timers()
         return {
             "scope": "multi" if self.multi else self.base.scope,
             "multi": self.multi,
@@ -140,8 +120,6 @@ class Manager:
             "summary": Service.summarise(items),
             "units": items,
             "contexts": contexts,
-            "timer": timers.get("system", {}),
-            "timers": timers,
             "dirs": [str(p) for p in self.base.quadlet_dirs],
             "writable_dirs": [str(p) for p in self.base.writable_quadlet_dirs()],
         }
@@ -152,30 +130,6 @@ class Manager:
         for service in self.services.values():
             service.check_updates_async(force=force)
         return self.check_status()
-
-    def check_now(self) -> dict:
-        for service in self.services.values():
-            service.check_now()
-        self._timer_cache = (0.0, {})
-        return self.check_status()
-
-    def outdated(self, include_major: bool = False) -> list[tuple[str, str]]:
-        """Units a bulk update may move without crossing a major version.
-
-        A major upgrade is a decision, not a bulk action: it is left for the
-        user to name the tag explicitly. ``include_major`` opts back in.
-        """
-        found: list[tuple[str, str]] = []
-        for ctx_id, service in self.services.items():
-            for filename, entry in service.updates.items():
-                if entry.get("state") != "update-available":
-                    continue
-                if not include_major and not (
-                    entry.get("updates", {}).get("safe") or entry.get("digest_moved")
-                ):
-                    continue
-                found.append((ctx_id, filename))
-        return sorted(found)
 
     # -- unit operations ----------------------------------------------------
 
@@ -249,9 +203,3 @@ class Manager:
     def restore_backup(self, ident: str, stamp: str) -> dict:
         service, uf = self.resolve(ident)
         return service.restore_backup(uf.path.name, stamp)
-
-    def auto_update_dry_run(self, ctx_id: str = "system") -> dict:
-        service = self.service_for(ctx_id)
-        result = service.auto_update_dry_run()
-        result["context"] = ctx_id
-        return result

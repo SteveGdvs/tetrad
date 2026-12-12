@@ -110,12 +110,6 @@ class Podman:
     def pull(self, ref: str) -> Result:
         return self.runner.run(["pull", ref], timeout=600)
 
-    def auto_update_dry_run(self) -> Result:
-        return self.runner.run(["auto-update", "--dry-run"], timeout=120)
-
-    def auto_update(self) -> Result:
-        return self.runner.run(["auto-update"], timeout=900)
-
 
 class Systemd:
     PROPS = [
@@ -165,18 +159,6 @@ class Systemd:
         return self.runner.run(
             ["-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso"], timeout=30
         )
-
-    def timer(self, unit: str = "podman-auto-update.timer") -> dict:
-        res = self.runner.run(
-            ["show", unit, "-p", "ActiveState,NextElapseUSecRealtime,LastTriggerUSec"],
-            timeout=15,
-        )
-        data: dict[str, str] = {}
-        for line in res.out.splitlines():
-            if "=" in line:
-                key, _, value = line.partition("=")
-                data[key] = value
-        return data
 
 
 @dataclass

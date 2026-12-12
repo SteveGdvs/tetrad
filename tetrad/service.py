@@ -168,16 +168,6 @@ class Service:
             thread.start()
             return dict(self.check_status)
 
-    def check_now(self) -> dict:
-        units = [u for u in self.units() if u.kind == "container"]
-        with self.lock:
-            self.check_status = {
-                "running": True, "done": 0, "total": len(units),
-                "started": now_iso(), "finished": "",
-            }
-        self._run_check(units)
-        return self.updates
-
     def _run_check(self, units: list[quadlets.UnitFile]) -> None:
         results: dict[str, dict] = {}
         done = 0
@@ -415,7 +405,6 @@ class Service:
     def summarise(items: list[dict]) -> dict:
         summary = {
             "total": 0, "running": 0, "failed": 0, "updates": 0, "unknown": 0,
-            "patch": 0, "minor": 0, "major": 0, "republished": 0,
         }
         for item in items:
             status = item.get("status") or {}
@@ -427,8 +416,6 @@ class Service:
                 summary["failed"] += 1
             if update.get("state") == "update-available":
                 summary["updates"] += 1
-                level = update.get("level") or "republished"
-                summary[level] = summary.get(level, 0) + 1
             elif update.get("state") in ("unknown", "error"):
                 summary["unknown"] += 1
         return summary
@@ -443,7 +430,6 @@ class Service:
             "check": dict(self.check_status),
             "summary": self.summarise(items),
             "units": items,
-            "timer": self.systemd.timer(),
             "dirs": [str(p) for p in self.config.quadlet_dirs],
             "writable_dirs": [str(p) for p in self.config.writable_quadlet_dirs()],
         }
@@ -1015,10 +1001,6 @@ class Service:
             "restart": restart.message,
             "side_restarts": side,
         }
-
-    def auto_update_dry_run(self) -> dict:
-        res = self.podman.auto_update_dry_run()
-        return {"ok": res.ok, "output": res.out or res.err}
 
     def backups(self, name: str) -> dict:
         uf = self.find(name)
