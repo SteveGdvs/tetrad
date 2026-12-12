@@ -4,6 +4,7 @@ import hmac
 import json
 import logging
 import re
+import socket
 import threading
 import urllib.parse
 from http.cookies import SimpleCookie
@@ -424,6 +425,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, "text/html; charset=utf-8")
 
 
+def server_class(host: str) -> type[ThreadingHTTPServer]:
+    """An HTTP server bound to the address family the host needs.
+
+    ``ThreadingHTTPServer`` is IPv4-only, so ``TETRAD_LISTEN=[::1]:8765`` would
+    otherwise fail at bind time with ``getaddrinfo failed`` even though the
+    parser accepts the value.
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    return type("TetradHTTPServer", (ThreadingHTTPServer,), {"address_family": family})
+
+
 class App:
     def __init__(self, config: Config) -> None:
         self.config = config
@@ -431,7 +443,14 @@ class App:
         self.httpd: ThreadingHTTPServer | None = None
 
     def serve(self) -> None:
-        httpd = ThreadingHTTPServer((self.config.host, self.config.port), Handler)
+        host = self.config.host
+        shown = f"[{host}]" if ":" in host else host
+        try:
+            httpd = server_class(host)((host, self.config.port), Handler)
+        except OSError as exc:
+            # A busy port or an address this host does not own is a startup
+            # error, not a crash: say which address failed.
+            raise RuntimeError(f"cannot listen on {shown}:{self.config.port}: {exc}") from exc
         httpd.daemon_threads = True
         httpd.app = self  # type: ignore[attr-defined]
         self.httpd = httpd
@@ -443,8 +462,6 @@ class App:
                     target=self.manager.check_updates_async, kwargs={"force": False}, daemon=True
                 ).start()
 
-        host = self.config.host
-        shown = f"[{host}]" if ":" in host else host
         print(f"Tetrad listening on http://{shown}:{self.config.port}")
         print(f"  scope: {self.config.scope}   units: {', '.join(str(p) for p in self.config.quadlet_dirs)}")
         if self.config.token:

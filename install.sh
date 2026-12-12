@@ -10,14 +10,16 @@
 # The system service runs as root because it edits /etc/containers/systemd and
 # calls systemctl for system units. A --user install writes a systemd user unit
 # instead, so each account on the host can run its own instance.
+#
+# The service is started with `python3 -m tetrad`; there is no installed
+# command. Settings live in the unit's Environment= lines and in the env file.
 set -euo pipefail
 
 MODE=system
 PREFIX=""
 UNIT=""
 STATE=""
-BIN=""
-BIN_DIR=""
+LEGACY_BIN=""
 ENVFILE=""
 MANIFEST=""
 MANIFEST_MODE=""
@@ -31,7 +33,6 @@ UPDATE=0
 ALL_USERS=0
 PREFIX_SET=0
 STATE_SET=0
-BIN_DIR_SET=0
 PORT_SET=0
 BIND_SET=0
 TOKEN_SET=0
@@ -58,8 +59,6 @@ Options:
                      ~/.local/share/tetrad for --user)
   --state-dir DIR    backups and update cache (default /var/lib/tetrad,
                      or ~/.local/state/tetrad for --user)
-  --bin-dir DIR      where to put the tetrad command (default
-                     /usr/local/bin, or ~/.local/bin for --user)
   --update           install the tree you are running this from over the
                      existing installation, keeping its paths and settings
   --uninstall        stop and remove the service and program files
@@ -80,7 +79,6 @@ while [ $# -gt 0 ]; do
     --clear-token) TOKEN=""; TOKEN_SET=1; shift ;;
     --prefix) PREFIX="$2"; PREFIX_SET=1; shift 2 ;;
     --state-dir) STATE="$2"; STATE_SET=1; shift 2 ;;
-    --bin-dir) BIN_DIR="$2"; BIN_DIR_SET=1; shift 2 ;;
     --update) UPDATE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
@@ -107,8 +105,6 @@ if [ "$MODE" = "user" ]; then
   PREFIX=${PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/tetrad}
   STATE=${STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/tetrad}
   UNIT=${UNIT:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/tetrad.service}
-  BIN_DIR=${BIN_DIR:-$HOME/.local/bin}
-  BIN=$BIN_DIR/tetrad
   ENVFILE=${XDG_CONFIG_HOME:-$HOME/.config}/tetrad.env
   MANIFEST=${XDG_CONFIG_HOME:-$HOME/.config}/tetrad.install
   SYSTEMCTL=(systemctl --user)
@@ -121,8 +117,6 @@ else
   PREFIX=${PREFIX:-/opt/tetrad}
   STATE=${STATE:-/var/lib/tetrad}
   UNIT=${UNIT:-/etc/systemd/system/tetrad.service}
-  BIN_DIR=${BIN_DIR:-/usr/local/bin}
-  BIN=$BIN_DIR/tetrad
   ENVFILE=/etc/tetrad.env
   MANIFEST=/etc/tetrad.install
   SYSTEMCTL=(systemctl)
@@ -130,7 +124,9 @@ else
 fi
 
 # Values recorded by the last install win over defaults, but explicit options
-# on this command win over the manifest.
+# on this command win over the manifest. An installation made before 0.4.0
+# recorded the wrapper it wrote in BIN=; that path is read here so the wrapper
+# can be removed, and it is never written again.
 load_manifest() {
   [ -f "$MANIFEST" ] || return 0
   while IFS='=' read -r key value; do
@@ -138,7 +134,7 @@ load_manifest() {
     case "$key" in
       PREFIX) if [ "$PREFIX_SET" -eq 0 ]; then PREFIX="$value"; fi ;;
       STATE) if [ "$STATE_SET" -eq 0 ]; then STATE="$value"; fi ;;
-      BIN) if [ "$BIN_DIR_SET" -eq 0 ]; then BIN="$value"; fi ;;
+      BIN) LEGACY_BIN="$value" ;;
       ENVFILE) if [ -n "$value" ]; then ENVFILE="$value"; fi ;;
       UNIT) if [ -n "$value" ]; then UNIT="$value"; fi ;;
       PORT) if [ "$PORT_SET" -eq 0 ]; then PORT="$value"; fi ;;
@@ -151,15 +147,18 @@ load_manifest() {
 }
 
 remove_install() {
-  # unit prefix bin envfile manifest state label
-  local unit=$1 prefix=$2 bin=$3 envfile=$4 manifest=$5 state=$6 label=$7
+  # unit prefix legacy_bin envfile manifest state label
+  local unit=$1 prefix=$2 legacy_bin=$3 envfile=$4 manifest=$5 state=$6 label=$7
   local name
   name=$(basename "$unit")
   "${SYSTEMCTL[@]}" disable --now "$name" 2>/dev/null || true
   rm -f "$unit"
   "${SYSTEMCTL[@]}" daemon-reload 2>/dev/null || true
   rm -rf "$prefix"
-  rm -f "$bin" "$envfile" "$manifest"
+  rm -f "$envfile" "$manifest"
+  if [ -n "$legacy_bin" ]; then
+    rm -f "$legacy_bin"
+  fi
   if [ "$PURGE" -eq 1 ]; then
     rm -rf "$state"
     echo "$label removed, including $state."
@@ -173,8 +172,9 @@ remove_install() {
 
 if [ "$UNINSTALL" -eq 1 ]; then
   load_manifest
-  if [ -f "$UNIT" ] || [ -d "$PREFIX" ] || [ -f "$BIN" ] || [ -f "$MANIFEST" ]; then
-    remove_install "$UNIT" "$PREFIX" "$BIN" "$ENVFILE" "$MANIFEST" "$STATE" "Tetrad"
+  if [ -f "$UNIT" ] || [ -d "$PREFIX" ] || [ -f "$MANIFEST" ] \
+     || { [ -n "$LEGACY_BIN" ] && [ -f "$LEGACY_BIN" ]; }; then
+    remove_install "$UNIT" "$PREFIX" "$LEGACY_BIN" "$ENVFILE" "$MANIFEST" "$STATE" "Tetrad"
   else
     echo "Nothing to remove: no install found at $UNIT or $MANIFEST." >&2
   fi
@@ -192,14 +192,6 @@ load_manifest
 if [ -n "$MANIFEST_MODE" ] && [ "$MANIFEST_MODE" != "$MODE" ]; then
   echo "This host has a $MANIFEST_MODE installation; add --$MANIFEST_MODE." >&2
   exit 1
-fi
-
-if [ "$MODE" = "user" ]; then
-  SCOPE_FLAG=--user
-elif [ "$ALL_USERS" -eq 1 ]; then
-  SCOPE_FLAG="--system --all-users"
-else
-  SCOPE_FLAG=--system
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -253,14 +245,7 @@ fi
 mv "$NEW_DIR" "$PREFIX/tetrad"
 
 install -d -m 0700 "$STATE"
-install -d -m 0755 "$(dirname "$UNIT")" "$(dirname "$BIN")"
-
-cat >"$BIN" <<EOF
-#!/bin/sh
-export TETRAD_STATE_DIR="$STATE"
-exec env PYTHONPATH=$PREFIX $PYTHON_BIN -m tetrad "\$@"
-EOF
-chmod 0755 "$BIN"
+install -d -m 0755 "$(dirname "$UNIT")"
 
 if [ "$TOKEN_SET" -eq 1 ]; then
   if [ -n "$TOKEN" ]; then
@@ -280,25 +265,40 @@ if [ -f "$UNIT" ]; then
   cp -f "$UNIT" "$UNIT.tetrad-old"
 fi
 
-# systemd parses quotes itself, so each value is written quoted.
-ALLOW_ARGS=""
-for origin in $ALLOW_ORIGINS; do
-  ALLOW_ARGS="$ALLOW_ARGS --allow-origin \"$origin\""
-done
+# The unit is the setting surface: each generated value becomes an
+# Environment= line. systemd parses the quotes itself, which keeps a prefix or
+# a state path with spaces working.
+TETRAD_SCOPE_VALUE=$([ "$MODE" = "user" ] && echo user || echo system)
+case "$BIND" in
+  \[*\]) LISTEN="$BIND:$PORT" ;;
+  *:*)   LISTEN="[$BIND]:$PORT" ;;
+  *)     LISTEN="$BIND:$PORT" ;;
+esac
+ALLOW_CSV=$(printf '%s' "$ALLOW_ORIGINS" | tr ' ' ',')
+if [ -n "$ALLOW_CSV" ]; then
+  ALLOW_LINE="Environment=\"TETRAD_ALLOW_ORIGIN=$ALLOW_CSV\""
+else
+  ALLOW_LINE=""
+fi
 
 cat >"$UNIT" <<EOF
 [Unit]
 Description=Tetrad
-Documentation=file://$PREFIX/README.md
+Documentation="file://$PREFIX/README.md"
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=$PREFIX
+WorkingDirectory="$PREFIX"
 Environment=PYTHONUNBUFFERED=1
+Environment="TETRAD_SCOPE=$TETRAD_SCOPE_VALUE"
+Environment="TETRAD_STATE_DIR=$STATE"
+Environment="TETRAD_LISTEN=$LISTEN"
+Environment="TETRAD_ALL_USERS=$ALL_USERS"
+$ALLOW_LINE
 $ENVLINE
-ExecStart=$PYTHON_BIN -m tetrad serve $SCOPE_FLAG --state-dir "$STATE" --listen $BIND:$PORT$ALLOW_ARGS
+ExecStart="$PYTHON_BIN" -m tetrad
 Restart=on-failure
 RestartSec=2
 # The manager writes quadlet files and restarts units, so it cannot run with a
@@ -352,12 +352,18 @@ fi
 rm -rf "$OLD_DIR"
 rm -f "$UNIT.tetrad-old"
 
+# The wrapper an older version installed called `tetrad serve`, which the new
+# entry point refuses. It goes only now that the new service is up, so a
+# rollback still has a working command.
+if [ -n "$LEGACY_BIN" ] && [ -f "$LEGACY_BIN" ]; then
+  rm -f "$LEGACY_BIN"
+fi
+
 install -d -m 0755 "$(dirname "$MANIFEST")"
 cat >"$MANIFEST" <<EOF
 MODE=$MODE
 PREFIX=$PREFIX
 STATE=$STATE
-BIN=$BIN
 ENVFILE=$ENVFILE
 UNIT=$UNIT
 PORT=$PORT
@@ -386,9 +392,6 @@ if [ "$MODE" = "user" ]; then
     echo "note: this user service stops when you log out."
     echo "      run 'sudo loginctl enable-linger $(id -un)' to keep it running."
   fi
-  case ":$PATH:" in
-    *":$BIN_DIR:"*) ;;
-    *) echo "note: $BIN_DIR is not on your PATH; call $BIN directly." ;;
-  esac
 fi
+echo "Settings:          $UNIT, plus overrides in $ENVFILE"
 echo "Logs:              ${SYSTEMCTL[*]} status tetrad -n 50"

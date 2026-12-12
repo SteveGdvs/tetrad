@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -24,7 +25,7 @@ from tetrad.config import Config
 from tetrad.contexts import build_contexts
 from tetrad.manager import Manager
 from tetrad.service import Service, ServiceError, _group_ownership, _pod_ownership
-from tetrad.server import origin_allowed
+from tetrad.server import origin_allowed, server_class
 from tetrad.registry import (
     ImageRef,
     RemoteManifest,
@@ -722,6 +723,21 @@ class OriginTests(unittest.TestCase):
         # A privacy extension or a sandboxed frame hides the origin. With a
         # token the SameSite=Strict cookie cannot arrive from another site.
         self.assertTrue(origin_allowed("null", "quadlets.example.com", allow_null=True))
+
+
+class ServerFamilyTests(unittest.TestCase):
+    """A listen address from TETRAD_LISTEN has to reach the right socket."""
+
+    def test_ipv6_host_uses_the_ipv6_family(self):
+        # HTTPServer is IPv4-only, so [::1] fails to bind without this.
+        for host in ("::1", "::", "fe80::1"):
+            with self.subTest(host=host):
+                self.assertEqual(server_class(host).address_family, socket.AF_INET6)
+
+    def test_ipv4_hosts_stay_ipv4(self):
+        for host in ("127.0.0.1", "0.0.0.0", "localhost"):
+            with self.subTest(host=host):
+                self.assertEqual(server_class(host).address_family, socket.AF_INET)
 
 
 class BackupRetentionTests(unittest.TestCase):

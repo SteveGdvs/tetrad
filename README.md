@@ -58,8 +58,8 @@ The CLI covers the same ground for scripting: `list`, `check`, `update`,
 - root, if you want to manage system units in `/etc/containers/systemd`, or to
   manage other accounts' rootless units in one instance
 
-Rootless units work too: run the app as your user with `--user`. It then uses
-`systemctl --user` and looks in `~/.config/containers/systemd`.
+Rootless units work too: start the app as your user with `TETRAD_SCOPE=user`.
+It then uses `systemctl --user` and looks in `~/.config/containers/systemd`.
 
 ## Install
 
@@ -102,22 +102,20 @@ sudo ./install.sh --bind 0.0.0.0 --token "$TOKEN"
 
 Binding a public address is only needed when the proxy runs on another host.
 With a proxy on the same host, leave the default loopback bind. Options:
-`--system`, `--all-users`, `--user`, `--port`, `--bind`, `--token`, `--prefix`,
-`--state-dir`, `--bin-dir`, `--uninstall`, `--purge`.
+`--system`, `--all-users`, `--user`, `--port`, `--bind`, `--token`,
+`--allow-origin`, `--prefix`, `--state-dir`, `--uninstall`, `--purge`.
 
 Nothing has to live under `/opt`:
 
 ```sh
 sudo ./install.sh \
   --prefix /srv/tetrad \
-  --state-dir /srv/tetrad-state \
-  --bin-dir /usr/local/sbin
+  --state-dir /srv/tetrad-state
 ```
 
-`--prefix` moves the program (one directory of Python and HTML), `--state-dir`
-moves backups and the update cache, and `--bin-dir` moves the `tetrad`
-command. The systemd unit itself stays in `/etc/systemd/system`, which is where
-systemd looks for it.
+`--prefix` moves the program (one directory of Python and HTML) and
+`--state-dir` moves backups and the update cache. The systemd unit itself stays
+in `/etc/systemd/system`, which is where systemd looks for it.
 
 The chosen paths are recorded in `/etc/tetrad.install` (or
 `~/.config/tetrad.install`), so `sudo ./install.sh --uninstall` removes
@@ -131,9 +129,9 @@ For a rootless account, run the installer as that account, without sudo:
 
 That installs under `~/.local/share/tetrad`, writes
 `~/.config/systemd/user/tetrad.service`, and starts it with
-`systemctl --user` on `127.0.0.1:8765`. The `tetrad` command lands in
-`~/.local/bin`. A user service stops when the account logs out unless lingering
-is on:
+`systemctl --user` on `127.0.0.1:8765`. No command is installed: the unit runs
+`python3 -m tetrad` from that directory. A user service stops when the account
+logs out unless lingering is on:
 
 ```sh
 sudo loginctl enable-linger "$USER"
@@ -142,9 +140,14 @@ sudo loginctl enable-linger "$USER"
 You can also run it straight from a checkout without installing:
 
 ```sh
-sudo python3 -m tetrad serve --system --listen 127.0.0.1:8765
-python3 -m tetrad serve --user --listen 127.0.0.1:8765
+sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
+env TETRAD_SCOPE=user TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
 ```
+
+Run that from the repository root (or from `/opt/tetrad`, or with `PYTHONPATH`
+pointing at the package directory): `-m tetrad` looks for the package in the
+current directory. The program takes no arguments, so the scope and the listen
+address are environment variables like everything else.
 
 ## Behind a reverse proxy
 
@@ -156,9 +159,9 @@ name the public address once, either with `--allow-origin` or in the env file:
 
 ```sh
 sudo ./install.sh --update --allow-origin https://quadlets.example.com
-# or run the server directly
-tetrad serve --system --allow-origin https://quadlets.example.com
-# or set it in /etc/tetrad.env and restart the service
+# or start the server directly
+TETRAD_ALLOW_ORIGIN=https://quadlets.example.com python3 -m tetrad
+# or keep it in /etc/tetrad.env and restart the service
 TETRAD_ALLOW_ORIGIN=https://quadlets.example.com
 ```
 
@@ -224,8 +227,11 @@ sudo ./install.sh --update          # system install
 ./install.sh --update --user        # rootless install
 ```
 
-It reads the install manifest, keeps the program/state/bin paths, port, bind,
+It reads the install manifest, keeps the program and state paths, port, bind,
 token and `--all-users` setting, swaps the code, rewrites the unit, and restarts.
+An installation made before 0.4.0 had a `tetrad` command in `PATH`; the update
+removes it once the new service is up, because the entry point no longer accepts
+the `serve` argument that command passed.
 If the new version does not stay running, the previous program and unit are put
 back automatically and the command exits non-zero.
 
