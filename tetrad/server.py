@@ -122,6 +122,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         log.debug("%s %s", self.address_string(), fmt % args)
 
+    def handle_one_request(self) -> None:
+        """Read and answer one request.
+
+        A browser that closes a tab, or an SSH tunnel that drops, leaves a reset
+        socket behind. ``socketserver`` prints a full traceback for that, which
+        fills the journal with noise that looks like a failure; closing the
+        connection quietly is the correct answer instead.
+        """
+        try:
+            super().handle_one_request()
+        except ConnectionError:
+            self.close_connection = True
+
     def _send(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8",
               extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
@@ -285,6 +298,10 @@ class Handler(BaseHTTPRequestHandler):
             self._error("not found", 404)
         except ServiceError as exc:
             self._error(str(exc), exc.status)
+        except ConnectionError:
+            # The client is gone; writing an error page would fail too, and
+            # handle_one_request closes the connection quietly.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("GET %s failed", self.path)
             self._error(f"internal error: {exc}", 500)
@@ -339,6 +356,10 @@ class Handler(BaseHTTPRequestHandler):
             self._error("not found", 404)
         except ServiceError as exc:
             self._error(str(exc), exc.status)
+        except ConnectionError:
+            # The client is gone; writing an error page would fail too, and
+            # handle_one_request closes the connection quietly.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("POST %s failed", self.path)
             self._error(f"internal error: {exc}", 500)
@@ -373,6 +394,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(result, 200 if result.get("ok") else 400)
         except ServiceError as exc:
             self._error(str(exc), exc.status)
+        except ConnectionError:
+            # The client is gone; writing an error page would fail too, and
+            # handle_one_request closes the connection quietly.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("PUT %s failed", self.path)
             self._error(f"internal error: {exc}", 500)
@@ -392,6 +417,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self.app.manager.delete_unit(name, stop=stop))
         except ServiceError as exc:
             self._error(str(exc), exc.status)
+        except ConnectionError:
+            # The client is gone; writing an error page would fail too, and
+            # handle_one_request closes the connection quietly.
+            raise
         except Exception as exc:  # pragma: no cover - defensive
             log.exception("DELETE %s failed", self.path)
             self._error(f"internal error: {exc}", 500)

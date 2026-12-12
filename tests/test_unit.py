@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from tetrad.config import Config
 from tetrad.contexts import build_contexts
 from tetrad.manager import Manager
 from tetrad.service import Service, ServiceError, _group_ownership, _pod_ownership
-from tetrad.server import origin_allowed, server_class
+from tetrad.server import Handler, origin_allowed, server_class
 from tetrad.registry import (
     ImageRef,
     RemoteManifest,
@@ -751,6 +752,38 @@ class ServerFamilyTests(unittest.TestCase):
         for host in ("127.0.0.1", "0.0.0.0", "localhost"):
             with self.subTest(host=host):
                 self.assertEqual(server_class(host).address_family, socket.AF_INET)
+
+
+class ClientResetTests(unittest.TestCase):
+    """A dropped client is routine, not an error worth a traceback."""
+
+    class ResetReader:
+        def readline(self, *_args):
+            raise ConnectionResetError(10054, "reset by peer")
+
+    def test_a_reset_connection_closes_quietly(self):
+        handler = Handler.__new__(Handler)
+        handler.rfile = self.ResetReader()
+        handler.close_connection = False
+        handler.handle_one_request()  # must not raise
+        self.assertTrue(handler.close_connection)
+
+    def test_a_route_lets_the_disconnect_through(self):
+        # A failed write must reach handle_one_request instead of being logged
+        # as an internal error by the route's catch-all.
+        handler = Handler.__new__(Handler)
+        handler.server = SimpleNamespace(
+            app=SimpleNamespace(manager=SimpleNamespace(state_payload=lambda: {}))
+        )
+        handler.path = "/api/state"
+        handler._guard = lambda: True
+
+        def boom(*_args, **_kwargs):
+            raise ConnectionResetError(10054, "reset by peer")
+
+        handler._json = boom
+        with self.assertRaises(ConnectionError):
+            handler.do_GET()
 
 
 class BackupRetentionTests(unittest.TestCase):
