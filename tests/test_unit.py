@@ -470,6 +470,10 @@ class MultiUserTests(unittest.TestCase):
         self.assertEqual(config.run_as, ["runuser", "-u", "alice", "--"])
         self.assertEqual(config.env["HOME"], str(self.homes["alice"]))
         self.assertEqual(config.systemctl_argv()[-1], "--user")
+        # The scope has to reach the command that actually runs, not just the
+        # helper: a user's units are only visible to that account's manager.
+        self.assertEqual(Service(config).systemd.runner.prefix[-1], "--user")
+        self.assertEqual(Service(config).journald.prefix[-1], "--user")
 
     def test_single_context_keeps_plain_ids(self):
         single = Config(

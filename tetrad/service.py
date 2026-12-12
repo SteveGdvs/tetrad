@@ -65,7 +65,7 @@ class Service:
         self.config = config
         env = config.run_env()
         self.podman = Podman(Runner(config.podman, env))
-        self.systemd = Systemd(Runner(config.systemctl, env))
+        self.systemd = Systemd(Runner(config.systemctl_argv(), env))
         self.journald = Runner(config.journalctl_argv(), env)
         auth: dict[str, tuple[str, str]] = {}
         for path in auth_file_candidates(config):
