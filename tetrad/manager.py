@@ -101,6 +101,13 @@ class Manager:
                 error = str(exc)
             for item in ctx_items:
                 item["id"] = self.qualify(ctx.id, item["id"])
+                # "group" and "pod" name a unit id as well: in a multi-context
+                # payload the head is "system:media.pod", so leaving the bare
+                # "media.pod" here means no row ever matches its group.
+                if item.get("group"):
+                    item["group"] = self.qualify(ctx.id, item["group"])
+                if item.get("pod"):
+                    item["pod"] = self.qualify(ctx.id, item["pod"])
                 item["context"] = ctx.id
                 item["context_label"] = ctx.label
                 item["owner"] = ctx.user or "root"
@@ -141,6 +148,12 @@ class Manager:
         data = service.unit_detail(uf.path.name)
         ctx = next(c for c in self.contexts if c.id == service.config.context_id)
         data["id"] = self.qualify(ctx.id, data["id"])
+        if data.get("group"):
+            data["group"] = self.qualify(ctx.id, data["group"])
+        # The same goes for the members: a pod's page looks them up in the units
+        # list, where every id carries its context.
+        if data.get("group_members"):
+            data["group_members"] = [self.qualify(ctx.id, m) for m in data["group_members"]]
         data["context"] = ctx.id
         data["context_label"] = ctx.label
         data["owner"] = ctx.user or "root"

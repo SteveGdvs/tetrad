@@ -490,6 +490,40 @@ class MultiUserTests(unittest.TestCase):
         self.assertTrue(manager.multi)
         self.assertEqual(manager.qualify("alice", "alice.container"), "alice:alice.container")
 
+    def test_payload_qualifies_a_groups_head(self):
+        # In a multi-context payload every id carries its context, so a bare
+        # "media.pod" in "group" would never match the head row and the member
+        # would fall out of the list.
+        (self.system_dir / "media.pod").write_text("[Pod]\nPodName=media\n")
+        (self.system_dir / "jellyfin.container").write_text(
+            "[Container]\nImage=jellyfin\nPod=media.pod\n")
+        manager = self._manager()
+        canned = {
+            "system": [
+                {"id": "media.pod", "kind": "pod", "group": None},
+                {"id": "jellyfin.container", "kind": "container", "group": "media.pod"},
+            ],
+            "alice": [],
+            "bob": [],
+        }
+        for ctx_id, service in manager.services.items():
+            service.items = lambda ctx_id=ctx_id: [dict(i) for i in canned[ctx_id]]
+        payload = manager.state_payload()
+        by_id = {u["id"]: u for u in payload["units"]}
+        self.assertEqual(by_id["system:jellyfin.container"]["group"], "system:media.pod")
+        self.assertIsNone(by_id["system:media.pod"]["group"])
+
+    def test_pod_detail_qualifies_its_members(self):
+        (self.system_dir / "media.pod").write_text("[Pod]\nPodName=media\n")
+        manager = self._manager()
+        manager.services["system"].unit_detail = lambda name: {
+            "id": "media.pod", "kind": "pod", "group": None,
+            "group_members": ["jellyfin.container", "media.volume"],
+        }
+        data = manager.unit_detail("system:media.pod")
+        self.assertEqual(data["group_members"],
+                         ["system:jellyfin.container", "system:media.volume"])
+
     def test_resolve_composite_and_bare(self):
         manager = self._manager()
         service, uf = manager.resolve("alice:alice.container")
