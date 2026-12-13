@@ -201,10 +201,6 @@ class Manager:
         service, uf = self.resolve(ident)
         return service.logs(uf.path.name, lines)
 
-    def apply_update(self, ident: str, tag: str | None = None) -> dict:
-        service, uf = self.resolve(ident)
-        return service.apply_update(uf.path.name, tag=tag)
-
     def set_auto_update(self, ident: str, enabled: bool) -> dict:
         service, uf = self.resolve(ident)
         return service.set_auto_update(uf.path.name, enabled)

@@ -111,12 +111,6 @@
   .btn.danger:hover { background: var(--red-bg-hover); }
   .btn.ghost { background: transparent; }
   .btn.small { height: 26px; padding: 0 9px; font-size: 12px; }
-  .tag-picker {
-    height: 30px; padding: 0 7px; border-radius: 7px; border: 1px solid var(--border-3);
-    background: var(--field); color: var(--text); cursor: pointer;
-    font-family: var(--mono); font-size: 11.5px; font-weight: 600;
-  }
-  .tag-picker:hover { background: var(--field-hover); border-color: var(--border-4); }
   .btn .spin {
     width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--spinner);
     border-top-color: var(--white); animation: spin .7s linear infinite;
@@ -606,6 +600,14 @@ function updateTag(u) {
   return tags.recommended || tags.safe || u.update?.newer_tag || "";
 }
 
+// The manager does not rewrite unit files, so it shows the line to put there.
+function refWithTag(image, tag) {
+  if (!image || !tag || image.includes("@sha256:")) return "";
+  const colon = image.lastIndexOf(":");
+  const slash = image.lastIndexOf("/");
+  return colon > slash ? `${image.slice(0, colon + 1)}${tag}` : `${image}:${tag}`;
+}
+
 function updateChip(u) {
   if (u.update?.state !== "update-available") return "";
   const level = updateLevel(u) || "update";
@@ -635,18 +637,15 @@ function groupChip(block) {
   const worst = members
     .map(updateLevel)
     .sort((a, b) => (LEVEL_RANK[a] ?? 9) - (LEVEL_RANK[b] ?? 9))[0] || "digest";
+  // The pod row says only that something inside it moves; which container, and
+  // how far, is on the pod's page and in the tooltip, so the row stays readable
+  // in a narrow column.
   const lines = members
     .map((m) => `${m.name}: ${updateTag(m) || "republished"}`)
     .join("\n");
-  let label;
-  if (members.length === 1) {
-    label = `${members[0].name} → ${updateTag(members[0]) || "republished"}`;
-  } else {
-    const names = members.map((m) => m.name);
-    const shown = names.slice(0, 2).join(", ");
-    label = `${names.length} updates: ${shown}${names.length > 2 ? ` +${names.length - 2}` : ""}`;
-  }
-  return `<span class="upbadge ${esc(worst)}" title="${esc(label + "\n" + lines)}" aria-label="${esc(label + ". " + lines)}">${esc(label)}</span>`;
+  const label = "Update!";
+  const detail = `${members.length} container${members.length === 1 ? "" : "s"} to update:\n${lines}`;
+  return `<span class="upbadge ${esc(worst)}" title="${esc(detail)}" aria-label="${esc(detail)}">${esc(label)}</span>`;
 }
 
 function unitRow(u, opts = {}) {
@@ -836,24 +835,7 @@ function detailHeader() {
   const label = st.ActiveState
     ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}${broken ? " · gave up" : ""}`
     : "not loaded";
-  const update = d.update?.state === "update-available";
   const tabs = tabsFor(d);
-  // The button takes the recommended step; the picker is how a bigger one is
-  // chosen, so a major move stays a click instead of an edit-the-file job.
-  const tags = d.update?.updates || {};
-  const candidates = ["patch", "minor", "major"].filter((k) => tags[k]);
-  const target = tags.recommended || d.update?.newer_tag || "";
-  const targetLevel = tags.recommended_level && tags.recommended ? tags.recommended_level : "";
-  const picker = d.kind !== "pod" && candidates.length > 1
-    ? `<select class="tag-picker" id="a-tag" aria-label="Update target">${
-        candidates.map((k) => `<option value="${esc(tags[k])}" data-level="${k}" ${tags[k] === target ? "selected" : ""}>${k} ${esc(tags[k])}</option>`).join("")
-      }</select>`
-    : "";
-  const updateBtn = update
-    ? `<button class="btn primary" id="a-update" data-tag="${esc(target)}">${
-        target ? `Update to ${esc(target)}${targetLevel ? ` (${esc(targetLevel)})` : ""}` : "Update image"
-      }</button>`
-    : "";
   return `
     <div class="detail-head">
       <div>
@@ -864,8 +846,6 @@ function detailHeader() {
         <div class="detail-path">${esc(d.file)} → ${esc(d.unit)}${d.owner && d.owner !== "root" ? ` · owned by ${esc(d.owner)}` : ""}</div>
       </div>
       <div class="detail-actions">
-        ${d.kind === "pod" ? `<button class="btn primary" id="a-update-pod">Update pod</button>` : ""}
-        ${picker}${updateBtn}
         <button class="btn" id="a-restart">Restart</button>
         <button class="btn" id="a-stop">Stop</button>
         <button class="btn" id="a-start">Start</button>
@@ -926,6 +906,10 @@ function viewOverview(d) {
     ? memberUpdates.map((m) => `${m.name} → ${updateTag(m) || "republished"}`).join(", ")
     : allCurrent ? "all containers up to date" : "not checked";
   const podStateClass = memberUpdates.length ? "upd-state available pod" : allCurrent ? "upd-state ok pod" : "upd-state muted pod";
+  // A tag to move to, written out the way the unit file needs it.
+  const suggestedRef = upd.state === "update-available"
+    ? refWithTag(upd.image || "", (upd.updates || {}).recommended || upd.newer_tag || "")
+    : "";
 
   let notices = "";
   if (d.context_running === false) notices += `<div class="notice warn">The systemd user manager for <b>${esc(d.context_label)}</b> is not running. Status and start/stop are unavailable until that account logs in or lingering is enabled (<span class="mono">loginctl enable-linger ${esc(d.owner)}</span>). File editing still works.</div>`;
@@ -949,7 +933,8 @@ function viewOverview(d) {
       <div class="card"><div class="k">Update status</div><div class="v"><span class="${isPod ? podStateClass : stateClass}">${esc(isPod ? podStateText : stateText)}</span></div>
         <div class="sub">${isPod
           ? esc(`${containers.length} container${containers.length === 1 ? "" : "s"} in this pod`)
-          : `${upd.local_digest ? "local " + esc(shortDigest(upd.local_digest)) : ""}${upd.remote ? " → " + esc(shortDigest(upd.remote)) : ""}`}</div></div>
+          : `${upd.local_digest ? "local " + esc(shortDigest(upd.local_digest)) : ""}${upd.remote ? " → " + esc(shortDigest(upd.remote)) : ""}`}</div>
+        ${!isPod && suggestedRef ? `<div class="sub mono" title="Edit the unit file to use this line">Image=${esc(suggestedRef)}</div>` : ""}</div>
       <div class="card"><div class="k">Container</div><div class="v mono">${esc(d.container_name || "—")}</div><div class="sub">${esc(st.SubState || "")}</div></div>
       <div class="card"><div class="k">Auto-update</div>
         <div class="v">${d.auto_update ? "registry" : "off"}
@@ -1190,19 +1175,6 @@ function bindDetail() {
   on("a-start", () => unitAction("start"));
   on("a-stop", () => unitAction("stop"));
   on("a-restart", () => unitAction("restart"));
-  on("a-update", () => {
-    const btn = $("#a-update");
-    updateUnit(S.detail.id, btn?.dataset.tag || "");
-  });
-  const sel = $("#a-tag");
-  if (sel) sel.addEventListener("change", () => {
-    const btn = $("#a-update");
-    if (!btn) return;
-    const opt = sel.selectedOptions[0];
-    btn.dataset.tag = sel.value;
-    btn.textContent = `Update to ${sel.value}${opt?.dataset.level ? ` (${opt.dataset.level})` : ""}`;
-  });
-  on("a-update-pod", () => updatePod(S.detail.id));
   on("a-delete", () => deleteUnit(S.detail));
   on("a-auto", toggleAuto);
   on("e-save", saveEditor);
@@ -1316,40 +1288,6 @@ async function unitAction(verb) {
     toast(`${verb}: ${r.ok ? "done" : r.output}`, r.ok ? "ok" : "err");
     await refresh();
     await loadDetail(S.detail.id);
-  } catch (e) { toast(e.message, "err"); }
-}
-
-async function updateUnit(id, tag) {
-  toast(tag ? `Pulling ${tag} for ${id}…` : `Pulling image for ${id}…`);
-  try {
-    const body = tag ? { tag } : {};
-    const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body });
-    if (r.ok) {
-      const moved = r.unit_file ? ` Unit file now uses ${r.unit_file.to}.` : "";
-      toast(`Image updated and unit restarted.${moved}`, "ok");
-    }
-    else toast("Update failed", "err", r.output || r.restart || "");
-    await refresh();
-    if (S.detail?.id === id) await loadDetail(id);
-  } catch (e) { toast(e.message, "err"); }
-}
-
-async function updatePod(id) {
-  if (!confirm("Pull every container image in this pod, then restart the pod once?")) return;
-  toast(`Updating ${id}…`);
-  try {
-    const r = await api(`/api/unit/${encodeURIComponent(id)}/update`, { method: "POST", body: {} });
-    if (r.ok) {
-      const n = (r.members || []).length;
-      const moved = (r.files || []).length;
-      toast(`Pod updated: ${n} image${n === 1 ? "" : "s"} pulled, pod restarted.`
-        + (moved ? ` ${moved} unit file${moved === 1 ? "" : "s"} moved to the new tag.` : ""), "ok");
-    } else {
-      const errors = (r.errors || []).map((e) => `${e.id}: ${e.error}`).join("\n");
-      toast("Pod update failed", "err", errors || r.output || r.restart || "");
-    }
-    await refresh();
-    if (S.detail?.id === id) await loadDetail(id);
   } catch (e) { toast(e.message, "err"); }
 }
 

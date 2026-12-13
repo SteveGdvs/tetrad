@@ -19,7 +19,7 @@ from .service import ServiceError
 log = logging.getLogger("tetrad")
 
 MAX_BODY = 2 * 1024 * 1024
-UNIT_ROUTE = re.compile(r"^/api/unit/([^/]+)(?:/(action|update|restore|logs|backups|auto-update))?$")
+UNIT_ROUTE = re.compile(r"^/api/unit/([^/]+)(?:/(action|restore|logs|backups|auto-update))?$")
 # A group is a pod or a standalone container with its storage. The old
 # /api/pod/ path still works, so an older UI keeps working after an upgrade.
 GROUP_ROUTE = re.compile(r"^/api/(?:group|pod)/([^/]+)$")
@@ -343,9 +343,6 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._read_json()
                 if sub == "action":
                     self._json(self.app.manager.unit_action(name, str(data.get("action") or "")))
-                elif sub == "update":
-                    tag = str(data.get("tag") or "").strip() or None
-                    self._json(self.app.manager.apply_update(name, tag=tag))
                 elif sub == "restore":
                     self._json(self.app.manager.restore_backup(name, str(data.get("stamp") or "")))
                 elif sub == "auto-update":

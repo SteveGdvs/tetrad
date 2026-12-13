@@ -8,7 +8,6 @@ Assumes the fake podman/systemctl environment from tests/demo_server.py.
 from __future__ import annotations
 
 import json
-import re
 import sys
 import time
 import urllib.error
@@ -39,22 +38,7 @@ def check(name: str, condition: bool, detail: str = "") -> None:
         print(f"  FAIL  {name}  {detail}")
 
 
-def reset_grafana_tag() -> None:
-    """Put the fixture tag back so the suite can run twice against one server.
-
-    The newer-tag section moves the file to a tag the fake podman has never
-    pulled, so a second run would report "not-pulled" instead of the update.
-    """
-    status, detail = call("GET", "/api/unit/grafana.container")
-    text = detail.get("text") or ""
-    if "grafana:11.2.0" in text:
-        return
-    fixed = re.sub(r"(?m)^Image=.*$", "Image=docker.io/grafana/grafana:11.2.0", text)
-    call("PUT", "/api/unit/grafana.container", {"content": fixed, "restart": False})
-
-
 def main() -> int:
-    reset_grafana_tag()
     print("state")
     status, state = call("GET", "/api/state")
     check("GET /api/state returns 200", status == 200, str(status))
@@ -141,9 +125,9 @@ def main() -> int:
     updates = {u["id"]: (u.get("update") or {}).get("state") for u in state["units"]}
     check("nginx flagged", updates.get("nginx.container") == "update-available", str(updates.get("nginx.container")))
     # A rolling major tag keeps only its major number, so the only newer tag in
-    # the same shape is a new major: 17 -> 19, 7 -> 8. Those are reported, and a
-    # one-click update leaves them alone, because there is no safe patch or
-    # minor step; the detail page's picker is how one is chosen.
+    # the same shape is a new major: 17 -> 19, 7 -> 8. All of this is reported;
+    # nothing here applies it, because the manager never writes a unit file
+    # outside the editor.
     postgres = next((u for u in state["units"] if u["id"] == "postgres.container"), {})
     check("postgres reports the next major", (postgres.get("update") or {}).get("level") == "major",
           json.dumps((postgres.get("update") or {}).get("updates")))
@@ -163,25 +147,18 @@ def main() -> int:
     check("a newer tag in the same series is reported", bool(newer), json.dumps(entry)[:300])
     check("grafana is flagged for its newer tag", updates.get("grafana.container") == "update-available",
           str(updates.get("grafana.container")))
-    if newer:
-        status, moved = call("POST", "/api/unit/grafana.container/update", {"tag": newer})
-        check("tag update returns ok", status == 200 and moved.get("ok") is True, json.dumps(moved)[:400])
-        changed = moved.get("unit_file") or {}
-        check("unit file moved to the new tag", (changed.get("to") or "").endswith(":" + newer),
-              str(changed.get("to")))
-        check("backup was taken before the rewrite", bool(changed.get("backup")), str(changed.get("backup")))
-        status, detail = call("GET", "/api/unit/grafana.container")
-        check("new tag is on disk", (":" + newer) in (detail.get("text") or ""),
-              (detail.get("text") or "")[:200])
-
-    print("pod update")
-    status, pod = call("POST", "/api/unit/media.pod/update", {})
-    check("pod update returns ok", status == 200 and pod.get("ok") is True, json.dumps(pod)[:400])
-    check("pod members listed",
-          [m.get("id") for m in pod.get("members") or []] == ["jellyfin.container"],
-          str(pod.get("members")))
-    check("pod restarted once", "media-pod.service" in (pod.get("restart") or ""),
-          str(pod.get("restart")))
+    print("the manager never rewrites a unit file")
+    status, detail = call("GET", "/api/unit/grafana.container")
+    check("the unit file keeps its tag", ":11.2.0" in (detail.get("text") or ""),
+          (detail.get("text") or "")[:120])
+    status, _moved = call("POST", "/api/unit/grafana.container/update",
+                          {"tag": newer or "11.6.16"})
+    check("there is no container update route", status == 404, str(status))
+    status, _pod = call("POST", "/api/unit/media.pod/update", {})
+    check("there is no pod update route", status == 404, str(status))
+    status, detail = call("GET", "/api/unit/grafana.container")
+    check("the file is still untouched", ":11.2.0" in (detail.get("text") or ""),
+          (detail.get("text") or "")[:120])
 
     print("grouping")
     groups = {u["id"]: u.get("group") for u in state["units"]}

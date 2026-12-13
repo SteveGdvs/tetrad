@@ -44,9 +44,10 @@ editing a unit, but keep your own backups as well.
 - Shows the generated unit from `/run/systemd/generator`, so you can see what
   quadlet actually produced.
 - Streams journal output for a unit.
-- Puts an update chip on the container's row (`minor → 0.11.0`) and a tag picker
-  on its page, so a patch, a minor or a major move is one click.
-- Optionally pulls a new image and restarts the unit.
+- Puts an update chip on the container's row (`minor → 0.11.0`) and says on its
+  page which `Image=` line would move it there.
+- Never writes a unit file on its own: the update is yours to make in the
+  editor.
 
 ## Requirements
 
@@ -201,8 +202,8 @@ server {
 Use `$http_host`, not `$host`: `$host` drops a non-default port, while the
 browser's `Origin` keeps it. Only the hostname is compared, so either form is
 accepted now, but `$http_host` keeps the logs accurate.
-The long timeouts cover image pulls and registry checks, which can outlast the
-60-second default.
+The long timeouts cover registry checks, which can outlast the 60-second
+default.
 
 Caddy does the same without the header bookkeeping:
 
@@ -253,38 +254,28 @@ shows as a chip on the right of the row — `minor → 1.31`, `major → 19`,
 `republished` — and a pod row counts its members instead (`2 updates`). The
 account selector above the list filters it to one account.
 
-### Updating a pod
+### Updating a container or a pod
 
-Pods are updated as a group. On the pod's page, **Update pod** pulls every
-container image in the pod first, then restarts the pod once. If any image
-cannot be pulled — missing, pinned by digest, built locally, registry error —
-nothing is restarted, so the running containers stay on their current images.
-Containers with `StartWithPod=false` are restarted individually after the pod
-comes back.
+The manager reports, it does not act. When the registry has a newer tag, the
+row carries a chip, the container's page names the tag and prints the `Image=`
+line that would move it there, and the pod's page lists which members are
+affected. Changing the tag is an edit of the unit file:
 
-When the registry publishes a newer tag for an image, **Update pod** moves the
-pod to it: the new image is pulled, `Image=` in every affected container file is
-rewritten, and the files are backed up before they are touched. The files are
-only changed after every pull has succeeded, so a failed pull leaves the pod
-exactly as it was.
+- one container — open its **Edit** tab, change the tag in `Image=`, and press
+  **Save**; the unit is restarted once the file writes cleanly;
+- a pod — open **Edit all** and change the members together, so they are
+  validated, backed up and restarted as one.
 
-A pod-wide update always takes the recommended tag: the newest one that stays on
-the current major version. A member that should cross a major version is moved
-from that member's own page — open the container, pick `major` in the tag
-picker, press the update button — which rewrites one unit file and restarts one
-unit. A coordinated major move of several members is an **Edit all**.
-
-`podman auto-update` and `AutoUpdate=registry` still work per container; they
-have no pod-level switch, so scheduled automatic updates restart members
-individually. Use the pod action when the containers must switch versions
-together.
+Nothing is pulled for you. `podman` fetches the new image on the restart that
+follows (or straight away with `sudo podman pull <ref>` / `podman pull --user`),
+and `podman auto-update` keeps working through `AutoUpdate=registry` for the
+containers that set it.
 
 ### Editing a group's unit files
 
-**Update pod** now pulls images, moves the unit files to a newer tag when the
-registry has one, and restarts the pod. To change anything other than the image
-tag — environment variables, ports, volumes — open a group and use the **Edit
-all** tab. It appears on a pod and on a standalone container that owns storage.
+To change a pod's unit files together — an image tag, environment variables,
+ports, volumes — open a group and use the **Edit all** tab. It appears on a pod
+and on a standalone container that owns storage.
 
 It loads the group head and every file in the group into one editor, with a
 file list on the left. **Save all & restart**:
@@ -297,8 +288,7 @@ file list on the left. **Save all & restart**:
 4. Restarts the head once (unless it was stopped, in which case the changes
    apply on the next start).
 
-That is the difference between the two actions: **Update pod** keeps the files
-and refreshes the running images, **Edit all** changes the definitions and
+**Edit** changes one file, **Edit all** changes every file in a group and
 applies them in one restart.
 
 The detail page has four tabs, plus **Edit all** on a group head:
@@ -325,15 +315,15 @@ The registry's tags are sorted into three sizes of change:
   17.12-alpine`),
 - **major** crosses the first number (`17.11-alpine → 19.0-alpine`).
 
-A row with an update carries one chip that names the step one click takes and
-the tag it moves to: `patch → 1.27.5`, `minor → 0.11.0`, `major → 19`, or
-`republished` when the tag stayed and its digest moved. A pod row aggregates
-its containers and says which one moves: `jellyfin → 10.11.11` for a single
-member, `2 updates: jellyfin, sonarr` for several, coloured by the biggest step
-among them, with one `member: tag` line per member in the tooltip. A standalone
-container that heads a group of storage shows its own chip, because that head is
-the unit carrying the image. Rows that are up to date, not pulled, pinned,
-built locally or in error carry no chip; the detail page still states why.
+A row with an update carries one chip that names the step and the tag it would
+move to: `patch → 1.27.5`, `minor → 0.11.0`, `major → 19`, or `republished`
+when the tag stayed and its digest moved. A pod row only says `Update!`,
+coloured by the biggest step among its members, with one `member: tag` line per
+member in the tooltip and the full list on the pod's page — the row stays
+readable in a narrow column. A standalone container that heads a group of
+storage shows its own chip, because that head is the unit carrying the image.
+Rows that are up to date, not pulled, pinned, built locally or in error carry no
+chip; the detail page still states why.
 
 A container whose `Pod=` names a pod that is not in the same set of files is
 still listed on its own, so nothing disappears from the list while its update
@@ -362,18 +352,16 @@ follows the operating system. Both themes are drawn from the same colour tokens,
 so they stay in step.
 
 The chip is a label, not a button: clicking it selects the unit as usual. The
-action lives on the unit's page. **Update to <tag>** takes the recommended step,
-the newest tag that stays on the current major version. When the registry also
-offers a bigger jump, a small picker beside the button lists the patch, minor
-and major candidates; choosing one relabels the button, and the update pulls
-that tag, rewrites `Image=` (after a backup) and restarts the unit. A
-digest-only change has no picker: the button re-pulls the same tag.
+recommended step is the newest tag that stays on the current major version, and
+the unit's page prints the `Image=` line that reaches it. A bigger jump is a
+tag you type yourself, which is how a major move stays a decision rather than a
+side effect. A digest-only change keeps the tag and needs no edit at all: the
+next pull picks up the new digest.
 
 Prereleases are reported but never offered, and variants are kept apart, so an
 `-alpine` image is never moved to an `-omnibus` tag.
 
-There is no bulk update: each unit is updated from its own page, and a pod from
-its pod page.
+There is no bulk update, and no update button: the file is the interface.
 
 ## Managing every account
 
@@ -557,9 +545,9 @@ scan, or the generated unit failed. Check `journalctl -u <name>.service` and
 credentials were found. Run `podman login` as the same user that runs the
 manager, or point `REGISTRY_AUTH_FILE` at an auth file.
 
-**429 from Docker Hub** — anonymous pulls are rate limited per IP. Log in with
-`podman login docker.io` or wait; the error is shown per unit and does not stop
-the rest of the check.
+**429 from Docker Hub** — anonymous tag queries are rate limited per IP. Point
+the check at credentials with `podman login docker.io` or wait; the error is
+shown per unit and does not stop the rest of the check.
 
 **Edits are refused as "not writable"** — the file is in `/usr/share/containers/systemd`
 (vendor units), `/run` (transient), or the process lacks permission. Vendor

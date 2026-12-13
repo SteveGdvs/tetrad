@@ -107,9 +107,6 @@ class Podman:
                 out[name] = item
         return out
 
-    def pull(self, ref: str) -> Result:
-        return self.runner.run(["pull", ref], timeout=600)
-
 
 class Systemd:
     PROPS = [

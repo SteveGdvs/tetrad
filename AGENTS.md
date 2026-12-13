@@ -104,12 +104,13 @@ sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
 - **Vendored quadlet dirs are read-only.** `/usr/share/containers/systemd` and
   `/run/containers/systemd` are listed but never editable; only
   `/etc/containers/systemd` and the per-user dirs are.
-- **Majors are never crossed by default.** A one-click update, and every image
-  in a pod update, takes `recommended` — the newest patch or minor step, plus
-  digest republishes. A pod update pulls every member first, rewrites every
-  `Image=`, then restarts once. The detail page's tag picker applies an
-  explicitly chosen major to that one unit and restarts only it; **Update pod**
-  still stays on the recommended tag.
+- **The manager never writes a unit file outside the editor.** Detection only:
+  the chips, the tag and the `Image=` line on the detail page are read-only
+  hints. There is no update route, no pull, and no `Podman.pull`; a change to a
+  file comes from **Save**, **Save all**, **New unit**, **Delete**, the
+  Auto-update toggle (writes `AutoUpdate=registry`) or **Restore** on a backup.
+  Adding a writer back means saying so in the README, because the promise is
+  part of the interface.
 - **A user context needs `systemctl --user`.** `Config.systemctl_argv()` appends
   it, and `Service` must build `Systemd` from that rather than from the bare
   prefix. The fake binaries ignore arguments, so only a printed prefix or a real
