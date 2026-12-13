@@ -949,7 +949,10 @@ def _atomic_write(path: Path, content: str, uid: int | None = None,
     except OSError:
         pass
     tmp = path.with_name(path.name + ".tetrad-tmp")
-    tmp.write_text(content, encoding="utf-8")
+    # Bytes, not text: a text write translates the line endings on Windows, and
+    # the file must hold exactly what the editor showed. systemd reads a unit
+    # with CR at the end of every line in ways that point at the wrong line.
+    tmp.write_bytes(content.encode("utf-8"))
     os.chmod(tmp, mode)
     _chown(tmp, uid, gid)
     os.replace(tmp, path)

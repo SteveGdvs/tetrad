@@ -965,6 +965,19 @@ def fake_quadlet_config(root: Path, fail: str = "") -> Config:
                   env={"FAKE_GENERATOR_FAIL": fail} if fail else {})
 
 
+class AtomicWriteTests(unittest.TestCase):
+    """A unit file must hold exactly the bytes the editor produced."""
+
+    def test_line_endings_are_not_translated(self):
+        # Text mode would give every line a CR on Windows, and systemd reports
+        # a file like that against a line that looks correct.
+        from tetrad.service import _atomic_write
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "app.container")
+            _atomic_write(path, "[Container]\nImage=nginx\n")
+            self.assertEqual(path.read_bytes(), b"[Container]\nImage=nginx\n")
+
+
 class GeneratorIsolationTests(unittest.TestCase):
     """A pod member validates inside the temp dir that holds its pod file."""
 
