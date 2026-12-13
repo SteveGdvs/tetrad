@@ -3,8 +3,9 @@
 A small web interface for the podman quadlet units on one host. It lists
 every quadlet file, shows whether the container behind it is running, and tells
 you which images have a newer digest in the registry. Unit files can be edited
-from the same page; saving validates the file, reloads systemd, and restarts the
-unit if you ask it to.
+from the same page, and new ones — a single unit, or a whole pod with its
+containers and volumes — can be created there; saving validates the file,
+reloads systemd, and restarts the unit if you ask it to.
 
 It is a single Python package with no third-party dependencies. It talks to
 `podman`, `systemctl`, `journalctl` and the registry HTTP API directly, so it
@@ -35,19 +36,21 @@ editing a unit, but keep your own backups as well.
   tag is found even when the old tag was left untouched (`2026.8.4` stays
   `2026.8.4` while `2026.8.7` appears beside it). Tags are sorted into patch,
   minor and major updates, and prereleases are reported without being offered.
-- Rewrites `Image=` in the unit file when the update moves to a new tag, after
-  backing the file up.
 - Flags images that are pinned by digest, built locally (`localhost/...`), or
   not pulled yet, instead of pretending they are up to date.
 - Edits unit files with validation, a backup of the previous version, and an
   automatic rollback if systemd refuses the generated unit.
 - Shows the generated unit from `/run/systemd/generator`, so you can see what
   quadlet actually produced.
-- Streams journal output for a unit.
+- Shows the journal's last lines for a unit, on demand rather than as a stream.
+- Creates a unit from a template, or a pod with its containers and its volumes,
+  and shows you every generated file in the editor before any of them is
+  written. A pod goes into a folder of its own, and a half-written one is
+  removed again.
 - Puts an update chip on the container's row (`minor → 0.11.0`) and says on its
   page which `Image=` line would move it there.
-- Never writes a unit file on its own: the update is yours to make in the
-  editor.
+- Never changes a unit because of a registry check: it reports the update, and
+  applying it is an edit of the file.
 
 ## Requirements
 
@@ -101,8 +104,9 @@ sudo ./install.sh --bind 0.0.0.0 --token "$TOKEN"
 
 Binding a public address is only needed when the proxy runs on another host.
 With a proxy on the same host, leave the default loopback bind. Options:
-`--system`, `--all-users`, `--user`, `--port`, `--bind`, `--token`,
-`--allow-origin`, `--prefix`, `--state-dir`, `--uninstall`, `--purge`.
+`--system`, `--all-users`, `--no-all-users`, `--user`, `--port`, `--bind`,
+`--token`, `--clear-token`, `--allow-origin`, `--prefix`, `--state-dir`,
+`--update`, `--uninstall`, `--purge`.
 
 Nothing has to live under `/opt`:
 
@@ -254,6 +258,27 @@ shows as a chip on the right of the row — `minor → 1.31`, `major → 19`,
 `republished` — and a pod row counts its members instead (`2 updates`). The
 account selector above the list filters it to one account.
 
+### Creating a unit
+
+**New unit** takes an account, a name, a kind and a template. The template's
+text lands in the same editor the Edit tab uses, so you can change it before
+anything exists on disk, and **Create unit** validates it the way a save does:
+the local checks plus the real quadlet generator against a temporary copy. A
+file that fails is not written, and the reason appears under the button.
+
+The file is written to the first writable quadlet directory for that account
+that survives a reboot, and an existing file is refused rather than overwritten
+— the editor is the way to change one that is already there. A runtime directory is never used for a new
+unit: `/run/containers/systemd` and an account's own runtime directory empty on
+reboot, so a unit written there would work until the next restart and then be
+gone.
+
+Every kind the form offers has a starting body of its own — a container from one
+of four recipes, and one each for pods, networks, volumes, `.kube` files, image
+and build definitions, and socket units — and picking a kind switches the
+template to match. A value left empty is yours to fill in: `Image=` in an image
+unit, `File=` in a build, `ListenStream=` in a socket.
+
 ### Creating a pod
 
 **New pod** writes a pod, its containers and any volumes in one step. The form
@@ -340,7 +365,8 @@ The detail page has four tabs, plus **Edit all** on a group head:
 - **Overview** — image, digests, container state, ports, restart count, and the
   parsed contents of the file. The Auto-update card reports whether the unit
   carries `AutoUpdate=registry`; setting it is an edit of the file.
-- **Edit** — a plain text editor with line numbers. **Validate** runs the local
+- **Edit** — a plain text editor with line numbers, sized to the file it holds
+  so the whole unit is on screen. **Validate** runs the local
   checks and the real quadlet generator against a temporary copy. **Save**
   writes the file, runs `systemctl daemon-reload`, and restarts the unit if the
   checkbox is ticked. The previous version is kept under
@@ -573,6 +599,10 @@ like any other root tool:
 - Unit names are validated against a strict pattern and resolved inside the
   configured quadlet directories; no path from a request is used directly.
 - Commands are executed without a shell.
+- Unit files are shown exactly as they are, `Environment=` values included.
+  Secrets kept inline in a unit are therefore visible to anyone who reaches the
+  page, so put them in an `EnvironmentFile=` that only root can read, or in a
+  secret store, and keep the interface on loopback or a VPN.
 
 ## Troubleshooting
 
@@ -596,6 +626,10 @@ shown per unit and does not stop the rest of the check.
 (vendor units), `/run` (transient), or the process lacks permission. Vendor
 units should be overridden by a file with the same name in `/etc/containers/systemd`.
 
+**"the only writable quadlet directory is a runtime one"** — the account has
+nothing under `~/.config/containers/systemd`, only the directory podman clears on
+logout. Create that one and the new unit has somewhere to live.
+
 **Rootless** — start the app as the account that owns the units with
 `TETRAD_SCOPE=user`. It then uses `systemctl --user` and `journalctl --user`.
 
@@ -603,6 +637,9 @@ units should be overridden by a file with the same name in `/etc/containers/syst
 
 - Drop-in directories (`<name>.container.d/`) are detected and shown, but only
   the main file is edited.
+- `.socket` files are listed, edited and created like the rest, but quadlet
+  generates nothing from them: a socket unit is a systemd unit and belongs in
+  `/etc/systemd/system`, so one that sits in a quadlet directory is inert.
 - No support for remote podman sockets; it manages the host it runs on.
 - The update check reads manifests, not image configs, so it will not tell you
   what changed inside an image — only that the digest moved.
