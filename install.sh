@@ -241,8 +241,21 @@ if [ "$BIND" != "127.0.0.1" ] && [ "$BIND" != "::1" ] && [ "$BIND" != "localhost
   exit 1
 fi
 
+# A copy made on Windows carries CRLF. Python reads that happily, so the program
+# runs, but an anchored match does not: sed's end-of-line never matches a line
+# ending in CR, which is how an update reported "unknown -> unknown" while
+# everything else worked. The CR is dropped before the line is matched.
 read_version() {
-  sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$1/tetrad/__init__.py" 2>/dev/null | head -n1
+  [ -f "$1/tetrad/__init__.py" ] || return 0
+  tr -d '\r' <"$1/tetrad/__init__.py" | sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' | head -n1
+}
+
+# The staged tree is what systemd and the next update will read, so it is
+# written without CR. A unit file with Windows line endings fails in ways that
+# point at the wrong line, and a $ anchor in this script cannot see past it.
+normalise_tree() {
+  find "$1" -type f \( -name '*.py' -o -name '*.html' -o -name '*.md' -o -name '*.sh' \) \
+    -exec sed -i 's/\r$//' {} +
 }
 
 OLD_VERSION=$(read_version "$PREFIX" || true)
@@ -259,6 +272,13 @@ if [ -f "$HERE/README.md" ]; then
   cp "$HERE/README.md" "$PREFIX/README.md"
 fi
 find "$NEW_DIR" -name '__pycache__' -type d -prune -exec rm -rf {} +
+if grep -rIq $'\r' "$NEW_DIR" 2>/dev/null; then
+  echo "note: the copied files carry Windows line endings; converting them" >&2
+fi
+normalise_tree "$NEW_DIR"
+if [ -f "$PREFIX/README.md" ]; then
+  sed -i 's/\r$//' "$PREFIX/README.md"
+fi
 chmod -R a+rX "$NEW_DIR"
 HAD_OLD=0
 if [ -d "$PREFIX/tetrad" ]; then

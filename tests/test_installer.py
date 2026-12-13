@@ -21,6 +21,8 @@ BASH = shutil.which("bash")
 
 UNIT_BLOCK = re.compile(r'^cat >"\$UNIT" <<EOF\n(.*?)^EOF$', re.M | re.S)
 MANIFEST_FN = re.compile(r"^load_manifest\(\) \{\n(.*?)^\}$", re.M | re.S)
+VERSION_FN = re.compile(r"^read_version\(\) \{\n(.*?)^\}$", re.M | re.S)
+NORMALISE_FN = re.compile(r"^normalise_tree\(\) \{\n(.*?)^\}$", re.M | re.S)
 GUARD_BLOCK = re.compile(
     r"^if grep -qE .*WorkingDirectory.*?\n(.*?)^fi$", re.M | re.S)
 
@@ -117,6 +119,70 @@ class GeneratedUnit(unittest.TestCase):
             out = self.run_block(fn.group(0) + '\nload_manifest\nprintf "%s|%s\\n" "$PREFIX" "$STATE"\n',
                                  str(Path(tmp, "unused")), prelude=prelude)
             self.assertEqual(out.splitlines()[-1], "/opt/tetrad|/var/lib/tetrad")
+
+
+@unittest.skipUnless(BASH, "bash is not available")
+class VersionRead(unittest.TestCase):
+    """The update banner names the old and new version, read out of the tree.
+
+    Only the version line matters, and a copy made on Windows ends it with CR.
+    """
+
+    def read(self, body: bytes | None) -> str:
+        fn = VERSION_FN.search(INSTALL.read_text(encoding="utf-8"))
+        self.assertIsNotNone(fn, "read_version moved; update this test")
+        with tempfile.TemporaryDirectory() as tmp:
+            if body is not None:
+                Path(tmp, "tetrad").mkdir()
+                Path(tmp, "tetrad", "__init__.py").write_bytes(body)
+            script = Path(tmp, "read.sh")
+            script.write_text(fn.group(0) + '\nread_version "$1"\n', encoding="utf-8")
+            result = subprocess.run([BASH, str(script), tmp], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+    def test_reads_the_version_of_a_unix_copy(self):
+        self.assertEqual(self.read(b'__version__ = "0.5.0"\n'), "0.5.0\n")
+
+    def test_reads_the_version_of_a_copy_made_on_windows(self):
+        self.assertEqual(self.read(b'__version__ = "0.5.0"\r\n'), "0.5.0\n")
+
+    def test_a_missing_tree_is_silent(self):
+        self.assertEqual(self.read(None), "")
+
+
+@unittest.skipUnless(BASH, "bash is not available")
+class NormalisedTree(unittest.TestCase):
+    """A Windows copy carries CRLF, and the installed tree must not."""
+
+    def run_normalise(self, tmp: Path) -> None:
+        fn = NORMALISE_FN.search(INSTALL.read_text(encoding="utf-8"))
+        self.assertIsNotNone(fn, "normalise_tree moved; update this test")
+        script = Path(tmp, "normalise.sh")
+        script.write_text(fn.group(0) + '\nnormalise_tree "$1"\n', encoding="utf-8")
+        result = subprocess.run([BASH, str(script), str(tmp)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_windows_line_endings_are_converted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tetrad").mkdir()
+            code = root / "tetrad" / "__init__.py"
+            code.write_bytes(b'__version__ = "0.5.0"\r\nprint("hi")\r\n')
+            readme = root / "README.md"
+            readme.write_bytes(b"# Tetrad\r\n")
+            self.run_normalise(root)
+            self.assertNotIn(b"\r", code.read_bytes())
+            self.assertEqual(code.read_bytes(), b'__version__ = "0.5.0"\nprint("hi")\n')
+            self.assertEqual(readme.read_bytes(), b"# Tetrad\n")
+
+    def test_other_files_are_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blob = root / "logo.png"
+            blob.write_bytes(b"\x89PNG\r\n\x1a\n")
+            self.run_normalise(root)
+            self.assertEqual(blob.read_bytes(), b"\x89PNG\r\n\x1a\n")
 
 
 if __name__ == "__main__":
