@@ -22,7 +22,7 @@ from tetrad.quadlets import (
     generator_errors,
     validate_with_generator,
 )
-from tetrad.config import Config
+from tetrad.config import KINDS, Config
 from tetrad.contexts import build_contexts
 from tetrad.manager import Manager
 from tetrad.service import Service, ServiceError, _group_ownership, _pod_ownership
@@ -195,6 +195,33 @@ class LintTests(unittest.TestCase):
 
     def test_empty_file(self):
         self.assertEqual(quadlets.lint("", "container")[0][0], "error")
+
+
+class TemplateTests(unittest.TestCase):
+    """The New unit form offers eight kinds; each one has to start from a body
+    that belongs to that kind."""
+
+    def test_every_kind_lints_clean(self):
+        for kind in KINDS:
+            with self.subTest(kind):
+                text = quadlets.template(kind, "demo")
+                errors = [message for severity, message in quadlets.lint(text, kind)
+                          if severity == "error"]
+                self.assertEqual(errors, [], f"{kind} template:\n{text}")
+
+    def test_a_kind_never_borrows_the_container_body(self):
+        for kind in KINDS:
+            if kind == "container":
+                continue
+            with self.subTest(kind):
+                text = quadlets.template(kind, "demo")
+                section = quadlets.SECTION_KIND[kind]
+                self.assertIn(f"[{section}]", text)
+                self.assertNotIn("[Container]", text)
+
+    def test_the_name_reaches_the_template(self):
+        self.assertIn("PodName=demo-pod", quadlets.template("pod", "demo"))
+        self.assertIn("Description=demo volume", quadlets.template("volume", "demo"))
 
 
 class DiscoveryTests(unittest.TestCase):

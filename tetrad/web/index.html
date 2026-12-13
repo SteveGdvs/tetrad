@@ -1367,6 +1367,10 @@ async function renderNew() {
           <option value="volume">volume</option>
           <option value="network">network</option>
           <option value="kube">kube</option>
+          <option value="pod">pod</option>
+          <option value="build">build (Containerfile)</option>
+          <option value="image">image</option>
+          <option value="socket">socket</option>
         </select>
       </div>
       <div class="form-row"><label>Content</label>
@@ -1402,7 +1406,9 @@ async function renderNew() {
   name.addEventListener("input", () => { if (!newDirty) fill(); });
   tpl.addEventListener("change", fill);
   kind.addEventListener("change", () => {
-    const map = { container: "container-blank", kube: "kube", volume: "volume", network: "network" };
+    const map = { container: "container-blank", kube: "kube", volume: "volume",
+                  network: "network", pod: "pod", build: "build", image: "image",
+                  socket: "socket" };
     if (map[kind.value]) { tpl.value = map[kind.value]; fill(); }
   });
   await fill();

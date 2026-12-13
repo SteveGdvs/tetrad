@@ -46,6 +46,29 @@ class EditorSizingTests(unittest.TestCase):
             with self.subTest(where):
                 self.assertIn(call, self.html)
 
+    def test_the_new_unit_form_offers_a_template_for_every_kind(self):
+        from tetrad.config import KINDS
+
+        block = self.html.split('<select id="n-tpl">')[1].split("</select>")[0]
+        offered = set(re.findall(r'value="([^"]+)"', block))
+        # A container has four templates, one per recipe, so it is the one kind
+        # with no option named after it.
+        self.assertTrue(any(v.startswith("container-") for v in offered))
+        self.assertEqual([k for k in KINDS if k != "container" and k not in offered], [],
+                         "a kind with no template produces the wrong body")
+
+    def test_picking_a_kind_switches_to_its_own_template(self):
+        from tetrad import quadlets
+        from tetrad.config import KINDS
+
+        body = re.search(r"const map = \{(.*?)\};", self.html, re.S)
+        assert body is not None, "the kind-to-template map is gone"
+        pairs = dict(re.findall(r"(\w+):\s*\"([^\"]+)\"", body.group(1)))
+        for kind in KINDS:
+            with self.subTest(kind):
+                self.assertIn(kind, pairs, "this kind keeps the previous template")
+                self.assertIn(pairs[kind], quadlets.TEMPLATES)
+
     def test_a_resized_window_refits_the_open_editor(self):
         self.assertIn("fitAllEditors();", self.html.split("window.addEventListener(\"resize\"")[1])
 

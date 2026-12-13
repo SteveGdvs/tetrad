@@ -542,6 +542,45 @@ Restart=always
 [Install]
 WantedBy=default.target
 """,
+    # Every kind the New unit form offers needs a body of its own: the empty
+    # value is filled in by whoever creates the unit, the way the blank
+    # container's Image= is.
+    "pod": """[Unit]
+Description={name} pod
+
+[Pod]
+PodName={name}-pod
+
+[Install]
+WantedBy=default.target
+""",
+    "build": """[Unit]
+Description={name} build
+
+[Build]
+File=
+
+[Install]
+WantedBy=default.target
+""",
+    "image": """[Unit]
+Description={name} image
+
+[Image]
+Image=
+
+[Install]
+WantedBy=default.target
+""",
+    "socket": """[Unit]
+Description={name} socket
+
+[Socket]
+ListenStream=
+
+[Install]
+WantedBy=sockets.target
+""",
 }
 
 
