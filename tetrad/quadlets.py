@@ -545,6 +545,42 @@ WantedBy=default.target
 }
 
 
+def pod_bundle(name: str, members: list[dict], publish: list[str] | None = None) -> dict[str, str]:
+    """The files a new pod needs, keyed by the file name each one becomes.
+
+    A pod and its members have to sit in one directory: a container names its
+    pod with ``Pod=<name>.pod``, and quadlet looks that file up beside it. The
+    members are wanted by the pod, so starting the pod starts the containers
+    and stopping it stops them together.
+    """
+    lines = ["[Unit]", f"Description=Pod for {name}"]
+    wanted = [f"{m['name']}.container" for m in members]
+    if wanted:
+        lines.append(f"Requires={' '.join(wanted)}")
+    lines += ["", "[Pod]", f"PodName={name}-pod"]
+    lines += [f"PublishPort={port}" for port in (publish or []) if port]
+    lines += ["", "[Install]", "WantedBy=default.target", ""]
+
+    files = {f"{name}.pod": "\n".join(lines)}
+    for member in members:
+        body = [
+            "[Unit]",
+            f"Description={member['name']}",
+            f"PartOf={name}.pod",
+            "",
+            "[Container]",
+            f"Pod={name}.pod",
+            f"ContainerName={member['name']}",
+            f"Image={member['image']}",
+            "",
+            "[Install]",
+            f"WantedBy={name}.pod",
+            "",
+        ]
+        files[f"{member['name']}.container"] = "\n".join(body)
+    return files
+
+
 def template(kind: str, name: str) -> str:
     key = kind if kind in TEMPLATES else f"{kind}-blank"
     body = TEMPLATES.get(key) or TEMPLATES["container-blank"]

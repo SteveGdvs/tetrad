@@ -978,6 +978,111 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"[Container]\nImage=nginx\n")
 
 
+class PodCreateTests(unittest.TestCase):
+    """A new pod is written whole, or not at all."""
+
+    def service(self, root: Path, **config_kwargs) -> Service:
+        config = fake_quadlet_config(root)
+        for key, value in config_kwargs.items():
+            setattr(config, key, value)
+        service = Service(config)
+        # daemon-reload is systemd's job; the point here is the files.
+        service.systemd = SimpleNamespace(
+            daemon_reload=lambda: SimpleNamespace(ok=True, message=""))
+        return service
+
+    def test_writes_the_pod_its_members_and_the_published_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = self.service(root).create_pod(
+                "media", "media", ["8080:80"],
+                [{"name": "web", "image": "docker.io/library/nginx:1.27"},
+                 {"name": "db", "image": "docker.io/library/postgres:17"}])
+            self.assertTrue(result["ok"])
+            folder = root / "media"
+            self.assertEqual(sorted(child.name for child in folder.iterdir()),
+                             ["db.container", "media.pod", "web.container"])
+            pod = (folder / "media.pod").read_text(encoding="utf-8")
+            self.assertIn("PodName=media-pod", pod)
+            self.assertIn("PublishPort=8080:80", pod)
+            self.assertIn("Requires=web.container db.container", pod)
+            self.assertIn("WantedBy=default.target", pod)
+            web = (folder / "web.container").read_text(encoding="utf-8")
+            self.assertIn("Pod=media.pod", web)
+            self.assertIn("ContainerName=web", web)
+            self.assertIn("Image=docker.io/library/nginx:1.27", web)
+            self.assertIn("WantedBy=media.pod", web)
+
+    def test_the_folder_defaults_to_the_pod_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.service(root).create_pod("", "media", [], [{"name": "web", "image": "nginx"}])
+            self.assertTrue((root / "media" / "media.pod").is_file())
+
+    def test_an_existing_folder_is_refused_before_anything_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "media").mkdir()
+            with self.assertRaises(ServiceError) as caught:
+                self.service(root).create_pod("media", "media", [],
+                                              [{"name": "web", "image": "nginx"}])
+            self.assertEqual(caught.exception.status, 409)
+            self.assertEqual(list((root / "media").iterdir()), [])
+
+    def test_a_member_without_an_image_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ServiceError):
+                self.service(root).create_pod("media", "media", [],
+                                              [{"name": "web", "image": "  "}])
+            self.assertFalse((root / "media").exists())
+
+    def test_a_member_listed_twice_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ServiceError) as caught:
+                self.service(root).create_pod("media", "media", [],
+                                              [{"name": "web", "image": "nginx"},
+                                               {"name": "web", "image": "nginx"}])
+            self.assertIn("twice", str(caught.exception))
+            self.assertFalse((root / "media").exists())
+
+    def test_a_port_that_is_not_a_mapping_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ServiceError):
+                self.service(root).create_pod("media", "media", ["eighty"],
+                                              [{"name": "web", "image": "nginx"}])
+            self.assertFalse((root / "media").exists())
+
+    def test_a_file_that_fails_validation_takes_the_whole_folder_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = self.service(root)
+            service.validate = lambda name, text: {
+                "ok": name != "web.container",
+                "errors": ["deliberately rejected"] if name == "web.container" else [],
+                "warnings": [],
+            }
+            with self.assertRaises(ServiceError) as caught:
+                service.create_pod("media", "media", [],
+                                   [{"name": "web", "image": "nginx"}])
+            self.assertIn("nothing was written", str(caught.exception))
+            self.assertFalse((root / "media").exists())
+
+    def test_a_runtime_directory_is_refused(self):
+        # A folder written under the account's runtime directory is gone after
+        # a reboot, so creating one there would be a unit that disappears.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = self.service(root, runtime_dir=root)
+            with self.assertRaises(ServiceError) as caught:
+                service.create_pod("media", "media", [], [{"name": "web", "image": "nginx"}])
+            self.assertEqual(caught.exception.status, 403)
+            self.assertIn("reboot", str(caught.exception))
+            self.assertFalse((root / "media").exists())
+
+
 class GeneratorIsolationTests(unittest.TestCase):
     """A pod member validates inside the temp dir that holds its pod file."""
 

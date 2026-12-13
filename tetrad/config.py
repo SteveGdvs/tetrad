@@ -322,6 +322,29 @@ class Config:
     def writable_quadlet_dirs(self) -> list[Path]:
         return [d for d in self.quadlet_dirs if self.writable(d / "probe.container")]
 
+    def transient(self, path: Path) -> bool:
+        """True for a directory that does not survive a reboot.
+
+        The system's /run and an account's own runtime directory are both
+        written to without error and both empty after a restart, so a unit put
+        there works until the machine goes down and then is simply gone.
+        """
+        target = Path(path).resolve()
+        roots = [Path("/run")]
+        if self.runtime_dir:
+            roots.append(Path(self.runtime_dir))
+        for root in roots:
+            try:
+                target.relative_to(root.resolve())
+                return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def persistent_quadlet_dirs(self) -> list[Path]:
+        """Writable quadlet directories that still hold files tomorrow."""
+        return [d for d in self.writable_quadlet_dirs() if not self.transient(d)]
+
     @property
     def backup_dir(self) -> Path:
         return self.state_dir / "backups"

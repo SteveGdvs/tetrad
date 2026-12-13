@@ -129,6 +129,28 @@ def main() -> int:
     status, after = call("GET", "/api/unit/alice%3Aalice-web.container")
     check("the file is unchanged", after.get("text") == original)
 
+    print("new pod in an account's directory (alice)")
+    import time as _time
+    stamp = str(int(_time.time()))[-6:]
+    pod, app = f"alice-pod-{stamp}", f"alice-app-{stamp}"
+    status, made = call("POST", "/api/pods", {
+        "context": "alice", "name": pod, "folder": "", "publish": [],
+        "members": [{"name": app, "image": "docker.io/library/nginx:1.27"}]})
+    check("the pod is written for that account", status == 200 and made.get("ok") is True,
+          json.dumps(made)[:300])
+    check("the id names the account", made.get("id") == f"alice:{pod}.pod", str(made.get("id")))
+    check("it lands in the account's own quadlet directory",
+          "alice" in str(made.get("folder", "")), str(made.get("folder")))
+    status, state = call("GET", "/api/state")
+    ids = {unit["id"] for unit in state["units"]}
+    check("both files are listed under alice", {f"alice:{pod}.pod", f"alice:{app}.container"} <= ids,
+          sorted(ids))
+    for name in (f"alice%3A{app}.container", f"alice%3A{pod}.pod"):
+        call("DELETE", f"/api/unit/{name}")
+    status, state = call("GET", "/api/state")
+    check("the account is back to fifteen units", state["summary"]["total"] == 15,
+          str(state["summary"]))
+
     print("update check across accounts")
     status, started = call("POST", "/api/check", {})
     check("check started", status == 200)

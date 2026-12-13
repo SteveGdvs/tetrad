@@ -108,8 +108,15 @@ sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
   the chips, the tag and the `Image=` line on the detail page are read-only
   hints. There is no update route, no pull, no `Podman.pull`, and no
   auto-update route; a change to a file comes from **Save**, **Save all**,
-  **New unit**, **Delete** or **Restore** on a backup. Adding a writer back
-  means saying so in the README, because the promise is part of the interface.
+  **New unit**, **New pod**, **Delete** or **Restore** on a backup. Adding a
+  writer back means saying so in the README, because the promise is part of the
+  interface.
+- **A new pod is one folder or nothing.** The pod and its members have to share
+  a directory (`Pod=` resolves to the file beside it), so creation writes into
+  `<quadlet dir>/<folder>/`, refuses an existing folder, and removes the folder
+  if any generated file fails validation. Creation and editing never target
+  `/run` or an account's runtime directory: a unit there is gone after a reboot,
+  so `Config.persistent_quadlet_dirs()` is what both paths ask for.
 - **A user context needs `systemctl --user`.** `Config.systemctl_argv()` appends
   it, and `Service` must build `Systemd` from that rather than from the bare
   prefix. The fake binaries ignore arguments, so only a printed prefix or a real

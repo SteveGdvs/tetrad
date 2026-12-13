@@ -217,6 +217,46 @@ def main() -> int:
     check("unit without a group is refused", status == 400 and lone.get("error") == "not a group unit",
           json.dumps(lone)[:200])
 
+    print("new pod")
+    # A name per run: the folder is never removed by the API, and a second run
+    # against the same server must not collide with the first.
+    import time as _time
+    stamp = str(int(_time.time()))[-6:]
+    pod = f"e2e-pod-{stamp}"
+    web = f"e2e-web-{stamp}"
+    db = f"e2e-db-{stamp}"
+    status, made = call("POST", "/api/pods", {
+        "context": "system", "name": pod, "folder": "", "publish": ["8080:80"],
+        "members": [{"name": web, "image": "docker.io/library/nginx:1.27"},
+                    {"name": db, "image": "docker.io/library/postgres:19"}]})
+    check("pod and members are written", status == 200 and made.get("ok") is True,
+          json.dumps(made)[:400])
+    check("three files in one folder", made.get("files") ==
+          sorted([f"{pod}.pod", f"{web}.container", f"{db}.container"]), str(made.get("files")))
+    status, pod_file = call("GET", f"/api/unit/{pod}.pod")
+    check("the pod file is readable afterwards",
+          status == 200 and f"PodName={pod}-pod" in pod_file.get("text", ""), str(status))
+    status, member = call("GET", f"/api/unit/{web}.container")
+    check("a member names its pod", f"Pod={pod}.pod" in member.get("text", ""),
+          member.get("text", "")[:120])
+    check("no written file carries a CR",
+          all("\r" not in call("GET", f"/api/unit/{name}")[1].get("text", "")
+              for name in (f"{pod}.pod", f"{web}.container", f"{db}.container")))
+    status, again = call("POST", "/api/pods", {
+        "context": "system", "name": pod, "folder": "", "publish": [],
+        "members": [{"name": web, "image": "nginx"}]})
+    check("an existing folder is refused", status == 409, f"{status} {json.dumps(again)[:200]}")
+    status, bad = call("POST", "/api/pods", {
+        "context": "system", "name": f"other-{stamp}", "folder": "", "publish": [],
+        "members": [{"name": "no spaces", "image": "nginx"}]})
+    check("a bad member name is refused", status == 400, f"{status} {json.dumps(bad)[:200]}")
+    # Leave the demo as it was found: the count in the first section is twelve.
+    for name in (f"{web}.container", f"{db}.container", f"{pod}.pod"):
+        call("DELETE", f"/api/unit/{name}")
+    status, state = call("GET", "/api/state")
+    check("the created files are gone again", state.get("summary", {}).get("total") == 12,
+          json.dumps(state.get("summary")))
+
     print("keep-alive")
     import http.client
     conn = http.client.HTTPConnection(BASE.split("//", 1)[1], timeout=15)

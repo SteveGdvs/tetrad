@@ -411,6 +411,7 @@
   <div class="top-meta"><span id="lastcheck">not checked yet</span></div>
   <button class="btn small ghost" id="themebtn" title="Switch the theme">Dark</button>
   <button class="btn" id="newbtn">New unit</button>
+  <button class="btn" id="newpodbtn">New pod</button>
   <button class="btn primary" id="checkbtn">Check for updates</button>
 </header>
 
@@ -780,6 +781,7 @@ function parseRoute() {
   // first-unit redirect below takes it from there.
   if (view === "updates") return { view: "units", id: null };
   if (view === "new") return { view: "new", id: null };
+  if (view === "new-pod") return { view: "new-pod", id: null };
   return { view: "units", id };
 }
 
@@ -795,6 +797,7 @@ async function onRoute() {
   renderList();
 
   if (S.route.view === "new") { renderNew(); return; }
+  if (S.route.view === "new-pod") { renderNewPod(); return; }
   if (!S.route.id) {
     const first = S.data?.units?.[0];
     if (first) { location.replace(`#/units/${encodeURIComponent(first.id)}`); return; }
@@ -1314,6 +1317,7 @@ async function checkNow() {
 /* ---------- new unit ---------- */
 const KINDS = ["container", "kube", "pod", "network", "volume", "build", "image", "socket"];
 async function renderNew() {
+  $("#detail").scrollTop = 0;
   $("#detail").innerHTML = `
     <div class="detail-head"><div><div class="detail-title">New quadlet unit</div>
       <div class="detail-path">Writes to the first writable quadlet directory</div></div></div>
@@ -1387,6 +1391,115 @@ async function renderNew() {
     } else {
       $("#validation").innerHTML = renderValidation(r.data.validation);
       toast(r.data.error || "Not created", "err");
+    }
+  });
+}
+
+// One row of the new-pod form: a container name and the image it runs.
+function memberRow(name = "", image = "") {
+  const row = document.createElement("div");
+  row.className = "row-flex";
+  row.style.marginBottom = "8px";
+  row.innerHTML = `
+    <div class="form-row" style="flex:0 0 210px"><label>Name</label>
+      <input class="m-name" placeholder="web" value="${esc(name)}" autocomplete="off">
+      <div class="hint">Becomes &lt;name&gt;.container</div></div>
+    <div class="form-row" style="flex:1 1 auto"><label>Image</label>
+      <input class="m-image" placeholder="docker.io/library/nginx:1.27" value="${esc(image)}" autocomplete="off"></div>
+    <div class="form-row" style="flex:0 0 auto"><label>&nbsp;</label>
+      <button class="btn small ghost m-del" title="Remove this container">×</button></div>`;
+  row.querySelector(".m-del").addEventListener("click", () => row.remove());
+  return row;
+}
+
+async function renderNewPod() {
+  const contexts = (S.data?.contexts || []).filter((c) => (c.writable_dirs || []).length);
+  $("#detail").scrollTop = 0;
+  $("#detail").innerHTML = `
+    <div class="detail-head"><div><div class="detail-title">New pod</div>
+      <div class="detail-path">The pod and one file per container, together in their own folder</div></div></div>
+    <div class="detail-body" style="max-width:820px">
+      <div class="row-flex">
+        <div class="form-row"><label>Account</label>
+          <select id="p-ctx">${contexts.map((c) => `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join("") || `<option value="system">system</option>`}</select>
+          <div class="hint">Where the folder is written</div></div>
+        <div class="form-row"><label>Pod name</label><input id="p-name" placeholder="media" autocomplete="off">
+          <div class="hint">Becomes media.pod</div></div>
+        <div class="form-row"><label>Folder</label><input id="p-folder" placeholder="same as the pod name" autocomplete="off">
+          <div class="hint">A container finds its pod only in its own folder</div></div>
+      </div>
+      <div class="form-row"><label>Published ports</label>
+        <input id="p-ports" placeholder="8080:80, 9000:9000/tcp" autocomplete="off">
+        <div class="hint">PublishPort= lines in the pod file, comma separated</div></div>
+
+      <div class="section-title">Containers</div>
+      <div id="p-members"></div>
+      <button class="btn small" id="p-add">+ Add container</button>
+
+      <div class="editor-bar" style="margin-top:16px">
+        <button class="btn primary" id="p-create">Create pod</button>
+        <label class="check"><input type="checkbox" id="p-start" checked> Start it afterwards</label>
+        <button class="btn ghost" id="p-cancel">Cancel</button>
+        <div class="spacer"></div>
+        <span class="hint">All files or none</span>
+      </div>
+      <div class="validation" id="p-msg"></div>
+    </div>`;
+
+  const members = $("#p-members");
+  const addRow = (name, image) => members.appendChild(memberRow(name, image));
+  addRow("", "");
+  $("#p-add").addEventListener("click", () => addRow("", "").querySelector(".m-name").focus());
+  $("#p-cancel").addEventListener("click", () => { location.hash = "#/"; });
+  $("#p-name").addEventListener("input", () => {
+    if (!$("#p-folder").value.trim()) $("#p-folder").value = "";
+  });
+
+  $("#p-create").addEventListener("click", async () => {
+    const btn = $("#p-create");
+    const body = {
+      context: $("#p-ctx")?.value || "system",
+      name: $("#p-name").value.trim(),
+      folder: $("#p-folder").value.trim(),
+      publish: $("#p-ports").value.split(/[,\s]+/).map((p) => p.trim()).filter(Boolean),
+      members: [...members.children].map((row) => ({
+        name: row.querySelector(".m-name").value.trim(),
+        image: row.querySelector(".m-image").value.trim(),
+      })).filter((m) => m.name || m.image),
+    };
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(body.name)) {
+      toast("The pod name takes letters, digits, dot, dash or underscore.", "err");
+      return;
+    }
+    if (!body.members.length) {
+      toast("Add at least one container.", "err");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const r = await request("/api/pods", { method: "POST", body });
+      if (r.ok && r.data.ok) {
+        const count = r.data.files.length;
+        toast(`${count} file${count === 1 ? "" : "s"} written to ${r.data.folder}`, "ok");
+        await refresh();
+        S.dirty = false;
+        const id = r.data.id;
+        if ($("#p-start")?.checked) {
+          try {
+            await api(`/api/unit/${encodeURIComponent(id)}/action`, { method: "POST", body: { action: "start" } });
+            toast("Pod started.", "ok");
+          } catch (e) {
+            toast("Written, but it did not start", "err", e.message);
+          }
+          await refresh();
+        }
+        location.hash = `#/units/${encodeURIComponent(id)}`;
+      } else {
+        $("#p-msg").innerHTML = `<div class="vline error">${esc(r.data?.error || "not created")}</div>`;
+        toast(r.data?.error || "not created", "err");
+      }
+    } finally {
+      btn.disabled = false;
     }
   });
 }
@@ -1487,6 +1600,7 @@ $("#upd-filter").addEventListener("click", toggleUpdatesOnly);
 /* ---------- boot ---------- */
 $("#checkbtn").addEventListener("click", checkNow);
 $("#newbtn").addEventListener("click", () => { location.hash = "#/new"; });
+$("#newpodbtn").addEventListener("click", () => { location.hash = "#/new-pod"; });
 $("#search").addEventListener("input", renderList);
 $("#ctx-filter").addEventListener("change", renderList);
 window.addEventListener("hashchange", onRoute);

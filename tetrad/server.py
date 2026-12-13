@@ -337,6 +337,16 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self._json(result, 200 if result.get("ok") else 400)
                 return
+            if path == "/api/pods":
+                data = self._read_json()
+                result = self.app.manager.create_pod(
+                    str(data.get("context") or "system"),
+                    str(data.get("folder") or ""), str(data.get("name") or ""),
+                    [str(port) for port in (data.get("publish") or [])],
+                    [m for m in (data.get("members") or []) if isinstance(m, dict)],
+                )
+                self._json(result, 200 if result.get("ok") else 400)
+                return
             match = UNIT_ROUTE.match(path)
             if match:
                 name, sub = urllib.parse.unquote(match.group(1)), match.group(2)

@@ -254,6 +254,27 @@ shows as a chip on the right of the row — `minor → 1.31`, `major → 19`,
 `republished` — and a pod row counts its members instead (`2 updates`). The
 account selector above the list filters it to one account.
 
+### Creating a pod
+
+**New pod** writes a pod and its containers in one step. Give it a pod name, a
+folder (the pod name unless you type another) and one row per container — a name
+and the image it runs — and it writes `mypod/mypod.pod` plus `mypod/<member>.container`
+for every row. The pod's `Requires=` names its members and each container wants
+the pod, so starting the pod starts them together and stopping it stops them
+together.
+
+The set is written whole or not at all. Every generated file is validated before
+the folder stays; a folder that already exists, a member without an image, a
+name listed twice or a file the quadlet generator rejects removes the folder
+again and says why, so a half-written pod never reaches systemd.
+
+Files go into a folder of their own because a container finds its pod by the
+file beside it: `Pod=mypod.pod` is looked up in the directory the container sits
+in. A directory that empties on reboot is never used — `/run/containers/systemd`
+and an account's own runtime directory are refused for **New unit** and **New
+pod** alike, since a unit written there works until the machine restarts and
+then is simply gone.
+
 ### Updating a container or a pod
 
 The manager reports, it does not act. When the registry has a newer tag, the

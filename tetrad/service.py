@@ -32,6 +32,8 @@ FAILED_RESULTS = frozenset({"exit-code", "signal", "core-dump", "timeout", "oom-
 log = logging.getLogger("tetrad")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# host:container, with an optional /tcp or /udp, as PublishPort= takes it.
+PORT_RE = re.compile(r"^(\d{1,5}:)?\d{1,5}(?:/(?:tcp|udp))?$")
 CACHE_VERSION = 1
 
 
@@ -732,8 +734,12 @@ class Service:
             raise ServiceError("invalid unit name")
         if kind not in UNIT_SUFFIX:
             raise ServiceError(f"unknown quadlet kind {kind}")
-        target_dirs = self.config.writable_quadlet_dirs()
+        target_dirs = self.config.persistent_quadlet_dirs()
         if not target_dirs:
+            if self.config.writable_quadlet_dirs():
+                raise ServiceError(
+                    "the only writable quadlet directory is a runtime one, and a "
+                    "unit written there is gone after a reboot", 403)
             raise ServiceError("no writable quadlet directory", 403)
         path = target_dirs[0] / f"{name}.{kind}"
         if path.exists():
@@ -752,6 +758,91 @@ class Service:
             "ok": True,
             "file": str(path),
             "validation": result,
+            "reload": {"ok": reload_result.ok, "output": reload_result.message},
+        }
+
+    @serialized
+    def create_pod(self, folder: str, name: str, publish: list[str],
+                   members: list[dict]) -> dict:
+        """Write a pod and its containers into a new folder, or write nothing.
+
+        The folder is the unit: it either ends up holding every file or it does
+        not exist at all, because half a pod is a set of units systemd refuses
+        to start. Files are written into their final place and the folder is
+        removed again if any of them fails validation; nothing has been reloaded
+        at that point, so quadlet never sees the attempt.
+        """
+        folder = (folder or name or "").strip()
+        name = (name or "").strip()
+        for label, value in (("pod", name), ("folder", folder)):
+            if not NAME_RE.match(value):
+                raise ServiceError(f"invalid {label} name")
+        if "/" in folder:
+            raise ServiceError("the folder name cannot contain a slash")
+
+        seen: set[str] = set()
+        cleaned: list[dict] = []
+        for member in members or []:
+            member_name = str(member.get("name") or "").strip()
+            image = str(member.get("image") or "").strip()
+            if not NAME_RE.match(member_name):
+                raise ServiceError(f"invalid container name {member_name!r}")
+            if not image or any(ch.isspace() for ch in image):
+                raise ServiceError(f"{member_name} needs an image reference")
+            if member_name in seen:
+                raise ServiceError(f"{member_name} is listed twice")
+            seen.add(member_name)
+            cleaned.append({"name": member_name, "image": image})
+
+        ports: list[str] = []
+        for port in publish or []:
+            port = str(port).strip()
+            if not port:
+                continue
+            if not PORT_RE.match(port):
+                raise ServiceError(f"not a port mapping: {port!r}")
+            ports.append(port)
+
+        files = quadlets.pod_bundle(name, cleaned, ports)
+
+        target_dirs = self.config.persistent_quadlet_dirs()
+        if not target_dirs:
+            if self.config.writable_quadlet_dirs():
+                raise ServiceError(
+                    "the only writable quadlet directory is a runtime one, and a "
+                    "pod written there is gone after a reboot", 403)
+            raise ServiceError("no writable quadlet directory", 403)
+        folder_path = target_dirs[0] / folder
+        if folder_path.exists():
+            raise ServiceError(f"{folder_path} already exists", 409)
+
+        uid, gid = self.config.uid, self.config.gid
+        folder_path.mkdir(parents=True)
+        _chown(folder_path, uid, gid)
+        try:
+            for filename, content in files.items():
+                _atomic_write(folder_path / filename, content, uid, gid)
+            checks = {filename: self.validate(filename, text)
+                      for filename, text in files.items()}
+            errors = {filename: check["errors"] for filename, check in checks.items()
+                      if not check["ok"]}
+            if errors:
+                detail = "; ".join(f"{filename}: {', '.join(problems)}"
+                                   for filename, problems in errors.items())
+                raise ServiceError(f"nothing was written, the generated files do not "
+                                   f"validate: {detail}", 400)
+        except BaseException:
+            shutil.rmtree(folder_path, ignore_errors=True)
+            raise
+
+        reload_result = self.systemd.daemon_reload()
+        warnings = [problem for check in checks.values() for problem in check["warnings"]]
+        return {
+            "ok": True,
+            "folder": str(folder_path),
+            "files": sorted(files),
+            "pod": f"{name}.pod",
+            "warnings": warnings,
             "reload": {"ok": reload_result.ok, "output": reload_result.message},
         }
 

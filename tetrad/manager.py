@@ -189,6 +189,14 @@ class Manager:
         result["context"] = ctx_id
         return result
 
+    def create_pod(self, ctx_id: str, folder: str, name: str, publish: list[str],
+                   members: list[dict]) -> dict:
+        service = self.service_for(ctx_id)
+        result = service.create_pod(folder, name, publish, members)
+        result["id"] = self.qualify(ctx_id, result["pod"])
+        result["context"] = ctx_id
+        return result
+
     def delete_unit(self, ident: str, stop: bool = True) -> dict:
         service, uf = self.resolve(ident)
         return service.delete_unit(uf.path.name, stop=stop)
