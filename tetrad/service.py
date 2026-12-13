@@ -26,6 +26,10 @@ from .registry import (
 )
 from .system import Podman, Runner, Systemd, image_info
 
+# Result= values that mean the unit stopped because it broke, rather than
+# because someone stopped it.
+FAILED_RESULTS = frozenset({"exit-code", "signal", "core-dump", "timeout", "oom-kill", "watchdog"})
+
 log = logging.getLogger("tetrad")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -403,6 +407,9 @@ class Service:
 
     @staticmethod
     def summarise(items: list[dict]) -> dict:
+        # A unit that gave up after a non-zero exit is not "running", and
+        # calling it merely inactive hides a crash: the dashboard said nothing
+        # was wrong while a service had restarted itself 153 times and quit.
         summary = {
             "total": 0, "running": 0, "failed": 0, "updates": 0, "unknown": 0,
         }
@@ -412,7 +419,9 @@ class Service:
             summary["total"] += 1
             if status.get("active") == "active":
                 summary["running"] += 1
-            if status.get("active") == "failed" or status.get("result") == "failed":
+            if status.get("active") == "failed" or (
+                    status.get("active") != "active"
+                    and status.get("result") in FAILED_RESULTS):
                 summary["failed"] += 1
             if update.get("state") == "update-available":
                 summary["updates"] += 1

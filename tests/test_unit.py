@@ -431,6 +431,26 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(config.writable(path))
 
 
+class SummaryTests(unittest.TestCase):
+    def test_a_unit_that_gave_up_after_a_bad_exit_is_failed(self):
+        # systemd leaves such a unit inactive, not failed, once it has hit its
+        # restart limit; counting only ActiveState=failed hides the crash.
+        items = [
+            {"status": {"active": "active", "result": ""}},
+            {"status": {"active": "inactive", "result": "success"}},
+            {"status": {"active": "inactive", "result": "exit-code"}},
+            {"status": {"active": "failed", "result": "exit-code"}},
+        ]
+        summary = Service.summarise(items)
+        self.assertEqual(summary["total"], 4)
+        self.assertEqual(summary["running"], 1)
+        self.assertEqual(summary["failed"], 2)
+
+    def test_a_unit_stopped_on_purpose_is_not_failed(self):
+        summary = Service.summarise([{"status": {"active": "inactive", "result": "success"}}])
+        self.assertEqual(summary["failed"], 0)
+
+
 class MultiUserTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
