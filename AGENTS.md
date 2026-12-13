@@ -106,11 +106,10 @@ sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
   `/etc/containers/systemd` and the per-user dirs are.
 - **The manager never writes a unit file outside the editor.** Detection only:
   the chips, the tag and the `Image=` line on the detail page are read-only
-  hints. There is no update route, no pull, and no `Podman.pull`; a change to a
-  file comes from **Save**, **Save all**, **New unit**, **Delete**, the
-  Auto-update toggle (writes `AutoUpdate=registry`) or **Restore** on a backup.
-  Adding a writer back means saying so in the README, because the promise is
-  part of the interface.
+  hints. There is no update route, no pull, no `Podman.pull`, and no
+  auto-update route; a change to a file comes from **Save**, **Save all**,
+  **New unit**, **Delete** or **Restore** on a backup. Adding a writer back
+  means saying so in the README, because the promise is part of the interface.
 - **A user context needs `systemctl --user`.** `Config.systemctl_argv()` appends
   it, and `Service` must build `Systemd` from that rather than from the bare
   prefix. The fake binaries ignore arguments, so only a printed prefix or a real

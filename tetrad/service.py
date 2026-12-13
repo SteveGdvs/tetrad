@@ -774,23 +774,6 @@ class Service:
             "reload": {"ok": reload_result.ok, "output": reload_result.message},
         }
 
-    @serialized
-    def set_auto_update(self, name: str, enabled: bool) -> dict:
-        uf = self.find(name)
-        if uf.kind != "container":
-            raise ServiceError("AutoUpdate only applies to .container units")
-        if not self.config.writable(uf.path):
-            raise ServiceError(f"{uf.path} is not writable", 403)
-        content = quadlets.set_key(
-            uf.text, "Container", "AutoUpdate", "registry" if enabled else None
-        )
-        if content == uf.text:
-            return {"ok": True, "enabled": enabled, "unchanged": True}
-        status = self.systemd.show([uf.unit]).get(uf.unit, {})
-        result = self.save_unit(name, content, restart=status.get("ActiveState") == "active")
-        result["enabled"] = enabled
-        return result
-
     def unit_action(self, name: str, action: str) -> dict:
         if action not in ("start", "stop", "restart"):
             raise ServiceError("unsupported action")

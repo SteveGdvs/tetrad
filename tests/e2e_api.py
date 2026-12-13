@@ -74,16 +74,14 @@ def main() -> int:
         status, detail = call("GET", "/api/unit/nginx.container")
         check("content restored", detail.get("text") == original)
 
-    print("auto-update toggle")
+    print("auto-update is read, not switched")
     status, detail = call("GET", "/api/unit/grafana.container")
-    check("grafana starts without auto-update", detail.get("auto_update") is False)
-    status, toggled = call("POST", "/api/unit/grafana.container/auto-update", {"enabled": True})
-    check("toggle returns ok", status == 200 and toggled.get("ok") is True, json.dumps(toggled)[:300])
+    # Reported from the file; there is no route that writes it.
+    check("grafana reports auto_update off", detail.get("auto_update") is False)
+    status, _toggled = call("POST", "/api/unit/grafana.container/auto-update", {"enabled": True})
+    check("there is no auto-update route", status == 404, str(status))
     status, detail = call("GET", "/api/unit/grafana.container")
-    check("AutoUpdate=registry written", "AutoUpdate=registry" in detail.get("text", ""))
-    call("POST", "/api/unit/grafana.container/auto-update", {"enabled": False})
-    status, detail = call("GET", "/api/unit/grafana.container")
-    check("AutoUpdate removed again", "AutoUpdate=" not in detail.get("text", ""))
+    check("AutoUpdate was not written", "AutoUpdate=" not in detail.get("text", ""))
 
     print("actions")
     status, stopped = call("POST", "/api/unit/nginx.container/action", {"action": "stop"})

@@ -937,10 +937,10 @@ function viewOverview(d) {
         ${!isPod && suggestedRef ? `<div class="sub mono" title="Edit the unit file to use this line">Image=${esc(suggestedRef)}</div>` : ""}</div>
       <div class="card"><div class="k">Container</div><div class="v mono">${esc(d.container_name || "—")}</div><div class="sub">${esc(st.SubState || "")}</div></div>
       <div class="card"><div class="k">Auto-update</div>
-        <div class="v">${d.auto_update ? "registry" : "off"}
-          ${d.kind === "container" ? `<button class="btn small" id="a-auto" style="margin-left:8px">${d.auto_update ? "Disable" : "Enable"}</button>` : ""}
-        </div>
-        <div class="sub">podman-auto-update.timer</div></div>
+        <div class="v">${d.auto_update ? "registry" : "off"}</div>
+        <div class="sub">${d.kind === "container"
+          ? "AutoUpdate=" + (d.auto_update ? "registry" : "is not set")
+          : "podman-auto-update.timer"}</div></div>
       <div class="card"><div class="k">Image size</div><div class="v">${esc(img.size || "—")}</div><div class="sub">${esc(img.os ? img.os + "/" + img.arch : "")}</div></div>
       <div class="card"><div class="k">Built</div><div class="v mono">${esc((img.created || "").slice(0, 19).replace("T", " ")) || "—"}</div></div>
       <div class="card"><div class="k">Restarts</div><div class="v">${esc(st.NRestarts ?? "0")}</div><div class="sub">${esc(st.Result || "")}</div></div>
@@ -963,6 +963,9 @@ function viewOverview(d) {
 
 function viewEdit(d) {
   const backups = (d.backups || []).map((b) => `<option value="${esc(b.stamp)}">${esc(b.stamp)}</option>`).join("");
+  // The control is always there: a unit with no backups yet shows why the
+  // button is disabled instead of hiding the feature.
+  const backupPick = `<select class="btn small" id="e-backup" style="height:30px"${backups ? "" : " disabled"}><option value="">${backups ? "Backups…" : "No backups yet"}</option>${backups}</select><button class="btn small" id="e-restore"${backups ? "" : " disabled"}>Restore</button>`;
   return `
     <div class="editor-bar">
       <button class="btn primary" id="e-save">Save</button>
@@ -970,7 +973,7 @@ function viewEdit(d) {
       <label class="check"><input type="checkbox" id="e-restart" checked> Restart after save</label>
       <button class="btn ghost" id="e-revert">Revert</button>
       <div class="spacer"></div>
-      ${backups ? `<select class="btn small" id="e-backup" style="height:30px"><option value="">Backups…</option>${backups}</select><button class="btn small" id="e-restore">Restore</button>` : ""}
+      ${backupPick}
     </div>
     ${d.writable ? "" : `<div class="notice warn">This file is not writable by the manager (vendor or read-only location).</div>`}
     <div class="editor-wrap">
@@ -1176,7 +1179,6 @@ function bindDetail() {
   on("a-stop", () => unitAction("stop"));
   on("a-restart", () => unitAction("restart"));
   on("a-delete", () => deleteUnit(S.detail));
-  on("a-auto", toggleAuto);
   on("e-save", saveEditor);
   on("e-validate", validateEditor);
   on("e-revert", () => { S.dirty = false; S.detail = null; loadDetail(S.route.id); });
@@ -1270,17 +1272,6 @@ async function restoreBackup() {
 }
 
 /* ---------- actions ---------- */
-async function toggleAuto() {
-  try {
-    const r = await api(`/api/unit/${encodeURIComponent(S.detail.id)}/auto-update`, {
-      method: "POST", body: { enabled: !S.detail.auto_update },
-    });
-    if (r.ok) toast(`Auto-update ${r.enabled ? "enabled" : "disabled"}.`, "ok");
-    else toast("Not saved", "err", r.error || "");
-    await refresh();
-    await loadDetail(S.detail.id);
-  } catch (e) { toast(e.message, "err"); }
-}
 
 async function unitAction(verb) {
   try {

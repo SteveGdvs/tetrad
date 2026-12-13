@@ -294,9 +294,8 @@ applies them in one restart.
 The detail page has four tabs, plus **Edit all** on a group head:
 
 - **Overview** — image, digests, container state, ports, restart count, and the
-  parsed contents of the file. The Auto-update card has an Enable/Disable button
-  that adds or removes `AutoUpdate=registry` and restarts the unit so the label
-  takes effect.
+  parsed contents of the file. The Auto-update card reports whether the unit
+  carries `AutoUpdate=registry`; setting it is an edit of the file.
 - **Edit** — a plain text editor with line numbers. **Validate** runs the local
   checks and the real quadlet generator against a temporary copy. **Save**
   writes the file, runs `systemctl daemon-reload`, and restarts the unit if the
@@ -566,8 +565,8 @@ units should be overridden by a file with the same name in `/etc/containers/syst
 - Updates are per unit. There is no "update all", and no command to script one:
   a scheduled or bulk update is something you would run yourself.
 - Nothing reports the state of `podman-auto-update.timer` and there is no
-  `podman auto-update --dry-run` panel. The Auto-update card only adds or
-  removes `AutoUpdate=registry` on a unit.
+  `podman auto-update --dry-run` panel. The Auto-update card reads
+  `AutoUpdate=` from the file and cannot set it.
 - A pod-wide update stays on the recommended tag; a member's major version is
   applied from that member's page.
 

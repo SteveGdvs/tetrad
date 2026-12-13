@@ -117,14 +117,17 @@ def main() -> int:
     call("DELETE", "/api/unit/alice%3Ashared.container?stop=0")
     call("DELETE", "/api/unit/bob%3Ashared.container?stop=0")
 
-    print("auto-update toggle (alice)")
-    status, toggled = call("POST", "/api/unit/alice%3Aalice-web.container/auto-update", {"enabled": False})
-    check("toggle accepted", status == 200 and toggled.get("ok") is True, json.dumps(toggled)[:200])
-    status, detail = call("GET", "/api/unit/alice%3Aalice-web.container")
-    check("AutoUpdate removed", "AutoUpdate=" not in detail.get("text", ""))
-    call("POST", "/api/unit/alice%3Aalice-web.container/auto-update", {"enabled": True})
-    status, detail = call("GET", "/api/unit/alice%3Aalice-web.container")
-    check("AutoUpdate restored", "AutoUpdate=registry" in detail.get("text", ""))
+    print("auto-update is read, not switched (alice)")
+    status, before = call("GET", "/api/unit/alice%3Aalice-web.container")
+    original = before.get("text", "")
+    check("the report matches the file",
+          before.get("auto_update") is ("AutoUpdate=registry" in original),
+          f"auto_update={before.get('auto_update')} in file={'AutoUpdate=registry' in original}")
+    status, toggled = call("POST", "/api/unit/alice%3Aalice-web.container/auto-update",
+                           {"enabled": not before.get("auto_update")})
+    check("there is no auto-update route", status == 404, f"{status} {json.dumps(toggled)[:200]}")
+    status, after = call("GET", "/api/unit/alice%3Aalice-web.container")
+    check("the file is unchanged", after.get("text") == original)
 
     print("update check across accounts")
     status, started = call("POST", "/api/check", {})
