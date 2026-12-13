@@ -545,14 +545,37 @@ WantedBy=default.target
 }
 
 
-def pod_bundle(name: str, members: list[dict], publish: list[str] | None = None) -> dict[str, str]:
+def _volume_unit(volume: str) -> str:
+    """A named volume unit, in the shape the units on this machine use."""
+    return "\n".join([
+        "[Unit]",
+        f"Description=Volume for {volume}",
+        "",
+        "[Volume]",
+        f"VolumeName={volume}",
+        "",
+    ])
+
+
+def pod_bundle(name: str, members: list[dict], publish: list[str] | None = None,
+               volumes: list[str] | None = None) -> dict[str, str]:
     """The files a new pod needs, keyed by the file name each one becomes.
 
     A pod and its members have to sit in one directory: a container names its
     pod with ``Pod=<name>.pod``, and quadlet looks that file up beside it. The
     members are wanted by the pod, so starting the pod starts the containers
     and stopping it stops them together.
+
+    A member's ``volumes`` are the lines that go into ``Volume=``. A line that
+    names a quadlet volume (``data.volume:/x``) also puts that file in the
+    container's ``Requires=``, so the volume is created before the container
+    tries to mount it.
     """
+    files: dict[str, str] = {}
+    for volume in volumes or []:
+        if volume:
+            files[f"{volume}.volume"] = _volume_unit(volume)
+
     lines = ["[Unit]", f"Description=Pod for {name}"]
     wanted = [f"{m['name']}.container" for m in members]
     if wanted:
@@ -560,24 +583,22 @@ def pod_bundle(name: str, members: list[dict], publish: list[str] | None = None)
     lines += ["", "[Pod]", f"PodName={name}-pod"]
     lines += [f"PublishPort={port}" for port in (publish or []) if port]
     lines += ["", "[Install]", "WantedBy=default.target", ""]
+    files[f"{name}.pod"] = "\n".join(lines)
 
-    files = {f"{name}.pod": "\n".join(lines)}
     for member in members:
-        body = [
-            "[Unit]",
-            f"Description={member['name']}",
-            f"PartOf={name}.pod",
-            "",
-            "[Container]",
-            f"Pod={name}.pod",
-            f"ContainerName={member['name']}",
-            f"Image={member['image']}",
-            "",
-            "[Install]",
-            f"WantedBy={name}.pod",
-            "",
-        ]
-        files[f"{member['name']}.container"] = "\n".join(body)
+        mounts = [line for line in (member.get("volumes") or []) if line]
+        required = sorted({mount.split(":", 1)[0] for mount in mounts
+                           if mount.split(":", 1)[0].endswith(".volume")})
+        unit = ["[Unit]", f"Description={member['name']}"]
+        if required:
+            unit.append(f"Requires={' '.join(required)}")
+        unit += ["", "[Container]",
+                 f"Pod={name}.pod",
+                 f"ContainerName={member['name']}",
+                 f"Image={member['image']}"]
+        unit += [f"Volume={line}" for line in mounts]
+        unit += ["", "[Install]", f"WantedBy={name}.pod", ""]
+        files[f"{member['name']}.container"] = "\n".join(unit)
     return files
 
 

@@ -189,10 +189,19 @@ class Manager:
         result["context"] = ctx_id
         return result
 
-    def create_pod(self, ctx_id: str, folder: str, name: str, publish: list[str],
-                   members: list[dict]) -> dict:
+    def preview_pod(self, ctx_id: str, folder: str, name: str, publish: list[str],
+                    members: list[dict], volumes: list[str]) -> dict:
         service = self.service_for(ctx_id)
-        result = service.create_pod(folder, name, publish, members)
+        result = service.preview_pod(folder, name, publish, members, volumes)
+        result["id"] = self.qualify(ctx_id, result["pod"])
+        result["context"] = ctx_id
+        return result
+
+    def create_pod(self, ctx_id: str, folder: str, name: str, publish: list[str],
+                   members: list[dict], volumes: list[str] | None = None,
+                   files: dict[str, str] | None = None) -> dict:
+        service = self.service_for(ctx_id)
+        result = service.create_pod(folder, name, publish, members, volumes, files)
         result["id"] = self.qualify(ctx_id, result["pod"])
         result["context"] = ctx_id
         return result

@@ -225,33 +225,57 @@ def main() -> int:
     pod = f"e2e-pod-{stamp}"
     web = f"e2e-web-{stamp}"
     db = f"e2e-db-{stamp}"
-    status, made = call("POST", "/api/pods", {
-        "context": "system", "name": pod, "folder": "", "publish": ["8080:80"],
-        "members": [{"name": web, "image": "docker.io/library/nginx:1.27"},
-                    {"name": db, "image": "docker.io/library/postgres:19"}]})
-    check("pod and members are written", status == 200 and made.get("ok") is True,
-          json.dumps(made)[:400])
-    check("three files in one folder", made.get("files") ==
-          sorted([f"{pod}.pod", f"{web}.container", f"{db}.container"]), str(made.get("files")))
-    status, pod_file = call("GET", f"/api/unit/{pod}.pod")
-    check("the pod file is readable afterwards",
-          status == 200 and f"PodName={pod}-pod" in pod_file.get("text", ""), str(status))
+    data = f"e2e-data-{stamp}"
+    body = {"context": "system", "name": pod, "folder": "", "publish": ["8080:80"],
+            "volumes": [data],
+            "members": [{"name": web, "image": "docker.io/library/nginx:1.27",
+                         "volumes": [f"{data}.volume:/data:Z"]},
+                        {"name": db, "image": "docker.io/library/postgres:19"}]}
+
+    status, preview = call("POST", "/api/pods/preview", body)
+    check("preview generates the files", status == 200 and preview.get("ok") is True,
+          json.dumps(preview)[:300])
+    check("four files, volume included",
+          sorted((preview.get("files") or {}).keys()) ==
+          sorted([f"{pod}.pod", f"{web}.container", f"{db}.container", f"{data}.volume"]),
+          str(sorted((preview.get("files") or {}).keys())))
+    status, state = call("GET", "/api/state")
+    check("preview wrote nothing", state.get("summary", {}).get("total") == 12,
+          json.dumps(state.get("summary")))
+
+    edited = dict(preview.get("files") or {})
+    edited[f"{web}.container"] = edited[f"{web}.container"].replace(
+        "Image=docker.io/library/nginx:1.27",
+        "Image=docker.io/library/nginx:1.27\nEnvironment=APP_ENV=production")
+    status, made = call("POST", "/api/pods", {**body, "files": edited})
+    check("the edited set is written", status == 200 and made.get("ok") is True,
+          json.dumps(made)[:300])
+    check("the edit is on disk",
+          "APP_ENV=production" in call("GET", f"/api/unit/{web}.container")[1].get("text", ""))
+    check("the volume unit is on disk",
+          f"VolumeName={data}" in call("GET", f"/api/unit/{data}.volume")[1].get("text", ""))
     status, member = call("GET", f"/api/unit/{web}.container")
-    check("a member names its pod", f"Pod={pod}.pod" in member.get("text", ""),
-          member.get("text", "")[:120])
+    check("a member names its pod and its volume",
+          f"Pod={pod}.pod" in member.get("text", "")
+          and f"Requires={data}.volume" in member.get("text", ""), member.get("text", "")[:200])
     check("no written file carries a CR",
           all("\r" not in call("GET", f"/api/unit/{name}")[1].get("text", "")
-              for name in (f"{pod}.pod", f"{web}.container", f"{db}.container")))
-    status, again = call("POST", "/api/pods", {
-        "context": "system", "name": pod, "folder": "", "publish": [],
-        "members": [{"name": web, "image": "nginx"}]})
+              for name in (f"{pod}.pod", f"{web}.container", f"{db}.container", f"{data}.volume")))
+
+    status, again = call("POST", "/api/pods", body)
     check("an existing folder is refused", status == 409, f"{status} {json.dumps(again)[:200]}")
     status, bad = call("POST", "/api/pods", {
         "context": "system", "name": f"other-{stamp}", "folder": "", "publish": [],
         "members": [{"name": "no spaces", "image": "nginx"}]})
     check("a bad member name is refused", status == 400, f"{status} {json.dumps(bad)[:200]}")
+    status, ghost = call("POST", "/api/pods/preview", {
+        "context": "system", "name": f"ghost-{stamp}", "folder": "", "publish": [],
+        "volumes": [],
+        "members": [{"name": "app", "image": "nginx", "volumes": ["ghost.volume:/data"]}]})
+    check("a mount of an unknown volume is refused", status == 400, f"{status} {json.dumps(ghost)[:200]}")
+
     # Leave the demo as it was found: the count in the first section is twelve.
-    for name in (f"{web}.container", f"{db}.container", f"{pod}.pod"):
+    for name in (f"{web}.container", f"{db}.container", f"{data}.volume", f"{pod}.pod"):
         call("DELETE", f"/api/unit/{name}")
     status, state = call("GET", "/api/state")
     check("the created files are gone again", state.get("summary", {}).get("total") == 12,

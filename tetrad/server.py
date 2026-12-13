@@ -337,13 +337,22 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self._json(result, 200 if result.get("ok") else 400)
                 return
-            if path == "/api/pods":
+            if path in ("/api/pods", "/api/pods/preview"):
                 data = self._read_json()
+                context = str(data.get("context") or "system")
+                folder = str(data.get("folder") or "")
+                name = str(data.get("name") or "")
+                publish = [str(port) for port in (data.get("publish") or [])]
+                members = [m for m in (data.get("members") or []) if isinstance(m, dict)]
+                volumes = [str(vol) for vol in (data.get("volumes") or [])]
+                if path.endswith("/preview"):
+                    self._json(self.app.manager.preview_pod(context, folder, name,
+                                                            publish, members, volumes))
+                    return
+                edited = data.get("files")
                 result = self.app.manager.create_pod(
-                    str(data.get("context") or "system"),
-                    str(data.get("folder") or ""), str(data.get("name") or ""),
-                    [str(port) for port in (data.get("publish") or [])],
-                    [m for m in (data.get("members") or []) if isinstance(m, dict)],
+                    context, folder, name, publish, members, volumes,
+                    {str(k): str(v) for k, v in edited.items()} if isinstance(edited, dict) else None,
                 )
                 self._json(result, 200 if result.get("ok") else 400)
                 return

@@ -761,24 +761,22 @@ class Service:
             "reload": {"ok": reload_result.ok, "output": reload_result.message},
         }
 
-    @serialized
-    def create_pod(self, folder: str, name: str, publish: list[str],
-                   members: list[dict]) -> dict:
-        """Write a pod and its containers into a new folder, or write nothing.
-
-        The folder is the unit: it either ends up holding every file or it does
-        not exist at all, because half a pod is a set of units systemd refuses
-        to start. Files are written into their final place and the folder is
-        removed again if any of them fails validation; nothing has been reloaded
-        at that point, so quadlet never sees the attempt.
-        """
-        folder = (folder or name or "").strip()
+    def _pod_inputs(self, name: str, publish: list[str], members: list[dict],
+                    volumes: list[str]) -> tuple[str, list[str], list[dict], list[str]]:
+        """Check what the form sent, before anything is generated or written."""
         name = (name or "").strip()
-        for label, value in (("pod", name), ("folder", folder)):
-            if not NAME_RE.match(value):
-                raise ServiceError(f"invalid {label} name")
-        if "/" in folder:
-            raise ServiceError("the folder name cannot contain a slash")
+        if not NAME_RE.match(name):
+            raise ServiceError("invalid pod name")
+
+        declared: list[str] = []
+        for volume in volumes or []:
+            volume = str(volume).strip()
+            if not volume:
+                continue
+            if not NAME_RE.match(volume):
+                raise ServiceError(f"invalid volume name {volume!r}")
+            if volume not in declared:
+                declared.append(volume)
 
         seen: set[str] = set()
         cleaned: list[dict] = []
@@ -792,7 +790,24 @@ class Service:
             if member_name in seen:
                 raise ServiceError(f"{member_name} is listed twice")
             seen.add(member_name)
-            cleaned.append({"name": member_name, "image": image})
+
+            mounts: list[str] = []
+            for raw in member.get("volumes") or []:
+                for mount in str(raw).split(","):
+                    mount = mount.strip()
+                    if not mount:
+                        continue
+                    if any(ch.isspace() for ch in mount):
+                        raise ServiceError(f"{member_name}: {mount!r} has a space in it")
+                    source = mount.split(":", 1)[0]
+                    # The form lists volumes by name; a mount names the file.
+                    if source.endswith(".volume") and source[:-len(".volume")] not in declared:
+                        if not any((Path(d) / source).is_file() for d in self.config.quadlet_dirs):
+                            raise ServiceError(
+                                f"{member_name} mounts {source}, which is neither in the "
+                                f"volume list nor a quadlet volume on this host")
+                    mounts.append(mount)
+            cleaned.append({"name": member_name, "image": image, "volumes": mounts})
 
         ports: list[str] = []
         for port in publish or []:
@@ -802,9 +817,26 @@ class Service:
             if not PORT_RE.match(port):
                 raise ServiceError(f"not a port mapping: {port!r}")
             ports.append(port)
+        return name, ports, cleaned, declared
 
-        files = quadlets.pod_bundle(name, cleaned, ports)
+    @staticmethod
+    def _pod_warnings(files: dict[str, str], volumes: list[str]) -> list[str]:
+        """A declared volume nobody mounts is a file that will never do anything.
 
+        ``Volume=named:/path`` asks podman for a volume of its own; only
+        ``Volume=named.volume:/path`` uses the quadlet unit, so a volume unit
+        that no container names is dead weight until someone edits the file.
+        """
+        text = "\n".join(files.values())
+        return [f"{volume}.volume is declared but no container mounts it as "
+                f"{volume}.volume:/path"
+                for volume in volumes
+                if f"{volume}.volume:" not in text and f"Volume={volume}.volume\n" not in text]
+
+    def _pod_folder(self, folder: str, name: str) -> Path:
+        folder = (folder or name or "").strip()
+        if not NAME_RE.match(folder):
+            raise ServiceError("invalid folder name")
         target_dirs = self.config.persistent_quadlet_dirs()
         if not target_dirs:
             if self.config.writable_quadlet_dirs():
@@ -812,9 +844,50 @@ class Service:
                     "the only writable quadlet directory is a runtime one, and a "
                     "pod written there is gone after a reboot", 403)
             raise ServiceError("no writable quadlet directory", 403)
-        folder_path = target_dirs[0] / folder
-        if folder_path.exists():
-            raise ServiceError(f"{folder_path} already exists", 409)
+        path = target_dirs[0] / folder
+        if path.exists():
+            raise ServiceError(f"{path} already exists", 409)
+        return path
+
+    def preview_pod(self, folder: str, name: str, publish: list[str],
+                    members: list[dict], volumes: list[str]) -> dict:
+        """The files the form would write, without writing anything."""
+        name, ports, cleaned, declared = self._pod_inputs(name, publish, members, volumes)
+        path = self._pod_folder(folder, name)
+        files = quadlets.pod_bundle(name, cleaned, ports, declared)
+        return {"ok": True, "folder": str(path), "pod": f"{name}.pod", "files": files,
+                "warnings": self._pod_warnings(files, declared)}
+
+    @serialized
+    def create_pod(self, folder: str, name: str, publish: list[str],
+                   members: list[dict], volumes: list[str] | None = None,
+                   files: dict[str, str] | None = None) -> dict:
+        """Write a pod and its containers into a new folder, or write nothing.
+
+        The folder is the unit: it either ends up holding every file or it does
+        not exist at all, because half a pod is a set of units systemd refuses
+        to start. Files are written into their final place and the folder is
+        removed again if any of them fails validation; nothing has been reloaded
+        at that point, so quadlet never sees the attempt.
+
+        ``files`` is what the review step sends: the text the user edited, which
+        is written as given. The names still come from the generated set, so a
+        edited file cannot land somewhere else.
+        """
+        name, ports, cleaned, declared = self._pod_inputs(name, publish, members, volumes)
+        expected = quadlets.pod_bundle(name, cleaned, ports, declared)
+        if files is None:
+            files = expected
+        else:
+            unknown = sorted(set(files) - set(expected))
+            if unknown:
+                raise ServiceError(f"not part of this pod: {', '.join(unknown)}")
+            if set(files) != set(expected):
+                missing = sorted(set(expected) - set(files))
+                raise ServiceError(f"the pod is incomplete: {', '.join(missing)}")
+            files = {filename: str(text) for filename, text in files.items()}
+
+        folder_path = self._pod_folder(folder, name)
 
         uid, gid = self.config.uid, self.config.gid
         folder_path.mkdir(parents=True)
@@ -837,6 +910,7 @@ class Service:
 
         reload_result = self.systemd.daemon_reload()
         warnings = [problem for check in checks.values() for problem in check["warnings"]]
+        warnings += self._pod_warnings(files, declared)
         return {
             "ok": True,
             "folder": str(folder_path),

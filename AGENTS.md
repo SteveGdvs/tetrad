@@ -117,6 +117,11 @@ sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
   if any generated file fails validation. Creation and editing never target
   `/run` or an account's runtime directory: a unit there is gone after a reboot,
   so `Config.persistent_quadlet_dirs()` is what both paths ask for.
+- **The preview and the write use the same generator.** `preview_pod` returns
+  `{files}` without touching disk and `create_pod(..., files=...)` writes exactly
+  that text, refusing any name outside the generated set or a set with a file
+  missing. Do not let the UI generate files on its own: a second template in
+  JavaScript would drift from `quadlets.pod_bundle`.
 - **A user context needs `systemctl --user`.** `Config.systemctl_argv()` appends
   it, and `Service` must build `Systemd` from that rather than from the bare
   prefix. The fake binaries ignore arguments, so only a printed prefix or a real

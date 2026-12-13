@@ -256,17 +256,40 @@ account selector above the list filters it to one account.
 
 ### Creating a pod
 
-**New pod** writes a pod and its containers in one step. Give it a pod name, a
-folder (the pod name unless you type another) and one row per container — a name
-and the image it runs — and it writes `mypod/mypod.pod` plus `mypod/<member>.container`
-for every row. The pod's `Requires=` names its members and each container wants
-the pod, so starting the pod starts them together and stopping it stops them
-together.
+**New pod** writes a pod, its containers and any volumes in one step. The form
+takes a pod name, a folder (the pod name unless you type another), the
+`PublishPort=` lines, a list of volumes and one row per container — a name, the
+image it runs, and what it mounts. A volume in that list becomes
+`<name>.volume` in the folder:
 
-The set is written whole or not at all. Every generated file is validated before
-the folder stays; a folder that already exists, a member without an image, a
-name listed twice or a file the quadlet generator rejects removes the folder
-again and says why, so a half-written pod never reaches systemd.
+```ini
+[Unit]
+Description=Volume for photos-data
+
+[Volume]
+VolumeName=photos-data
+```
+
+A container's mount lines are written straight into `Volume=`, so
+`photos-data.volume:/data:Z` uses that unit and is added to the container's
+`Requires=`, while `/opt/photos:/config:Z` is a host path and stays as typed. A
+mount that names a `.volume` file which is neither in the list nor already on the
+host is refused before anything is generated.
+
+**Nothing is written until you have seen it.** The form's button is *Review the
+files*: it generates the set and opens it in the same tabbed editor the group
+edits use, one file at a time, with each file marked `generated` or `edited`.
+Change what you like, then press *Write N files*; *Back to the form* keeps your
+typing. The text you see is the text written — the names still come from the
+generated set, so an edited file cannot land outside the folder.
+
+The set is written whole or not at all. Every file is validated before the
+folder stays; a folder that already exists, a member without an image, a name
+listed twice or a file the quadlet generator rejects removes the folder again
+and says why, so a half-written pod never reaches systemd. A warning is shown
+for a declared volume no container mounts as `<name>.volume:/path`, because
+`Volume=<name>:/path` asks podman for a volume of its own and leaves the unit
+unused.
 
 Files go into a folder of their own because a container finds its pod by the
 file beside it: `Pod=mypod.pod` is looked up in the directory the container sits

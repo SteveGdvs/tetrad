@@ -1070,6 +1070,93 @@ class PodCreateTests(unittest.TestCase):
             self.assertIn("nothing was written", str(caught.exception))
             self.assertFalse((root / "media").exists())
 
+    def test_volumes_are_written_and_mounted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.service(root).create_pod(
+                "photos", "photos", [], [{"name": "web", "image": "nginx",
+                                          "volumes": ["photos-data.volume:/data:Z",
+                                                      "/opt/photos:/config:Z"]}],
+                ["photos-data"])
+            folder = root / "photos"
+            self.assertEqual(sorted(child.name for child in folder.iterdir()),
+                             ["photos-data.volume", "photos.pod", "web.container"])
+            volume = (folder / "photos-data.volume").read_text(encoding="utf-8")
+            self.assertIn("VolumeName=photos-data", volume)
+            web = (folder / "web.container").read_text(encoding="utf-8")
+            self.assertIn("Volume=photos-data.volume:/data:Z", web)
+            self.assertIn("Volume=/opt/photos:/config:Z", web)
+            self.assertIn("Requires=photos-data.volume", web)
+
+    def test_a_mount_of_an_undeclared_volume_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ServiceError) as caught:
+                self.service(root).create_pod(
+                    "photos", "photos", [], [{"name": "web", "image": "nginx",
+                                              "volumes": ["ghost.volume:/data"]}], [])
+            self.assertIn("ghost.volume", str(caught.exception))
+            self.assertFalse((root / "photos").exists())
+
+    def test_preview_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = self.service(root).preview_pod(
+                "photos", "photos", ["8080:80"],
+                [{"name": "web", "image": "nginx"}], ["photos-data"])
+            self.assertTrue(result["ok"])
+            self.assertEqual(sorted(result["files"]),
+                             ["photos-data.volume", "photos.pod", "web.container"])
+            self.assertFalse((root / "photos").exists())
+
+    def test_preview_points_out_a_volume_nobody_mounts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = self.service(root).preview_pod(
+                "photos", "photos", [], [{"name": "web", "image": "nginx"}], ["photos-data"])
+            self.assertTrue(any("photos-data.volume" in w for w in result["warnings"]),
+                            result["warnings"])
+
+    def test_edited_text_is_what_gets_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = self.service(root)
+            draft = service.preview_pod("photos", "photos", [],
+                                        [{"name": "web", "image": "nginx"}], [])
+            files = dict(draft["files"])
+            files["web.container"] = files["web.container"].replace(
+                "Image=nginx", "Image=nginx\nEnvironment=APP_ENV=production")
+            service.create_pod("photos", "photos", [], [{"name": "web", "image": "nginx"}],
+                               [], files)
+            written = (root / "photos" / "web.container").read_text(encoding="utf-8")
+            self.assertIn("Environment=APP_ENV=production", written)
+
+    def test_a_file_that_does_not_belong_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = self.service(root)
+            draft = service.preview_pod("photos", "photos", [],
+                                        [{"name": "web", "image": "nginx"}], [])
+            files = dict(draft["files"])
+            files["../escape.container"] = "[Container]\nImage=nginx\n"
+            with self.assertRaises(ServiceError) as caught:
+                service.create_pod("photos", "photos", [], [{"name": "web", "image": "nginx"}],
+                                   [], files)
+            self.assertIn("not part of this pod", str(caught.exception))
+            self.assertFalse((root / "photos").exists())
+
+    def test_an_incomplete_set_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service = self.service(root)
+            draft = service.preview_pod("photos", "photos", [],
+                                        [{"name": "web", "image": "nginx"}], [])
+            files = {"photos.pod": draft["files"]["photos.pod"]}
+            with self.assertRaises(ServiceError) as caught:
+                service.create_pod("photos", "photos", [], [{"name": "web", "image": "nginx"}],
+                                   [], files)
+            self.assertIn("incomplete", str(caught.exception))
+
     def test_a_runtime_directory_is_refused(self):
         # A folder written under the account's runtime directory is gone after
         # a reboot, so creating one there would be a unit that disappears.
