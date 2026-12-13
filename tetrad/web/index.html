@@ -318,7 +318,7 @@
   .check input { accent-color: var(--accent); }
   .editor-wrap {
     display: flex; border: 1px solid var(--border-2); border-radius: 9px; overflow: hidden;
-    background: var(--bg-2); height: 440px; min-height: 240px; resize: vertical;
+    background: var(--bg-2); height: auto; min-height: 120px;
   }
   .gutter {
     padding: 10px 8px 10px 10px; text-align: right; color: var(--faint); font-family: var(--mono);
@@ -1078,10 +1078,12 @@ function initBatchEditor() {
     $("#b-gutter").scrollTop = ta.scrollTop;
   };
   sync();
+  fitEditor(ta);
   ta.addEventListener("input", () => {
     S.batchText[active.id] = ta.value;
     S.dirty = true;
     sync();
+    fitEditor(ta);
     const changed = S.batch.files.filter((f) => (S.batchText[f.id] ?? f.text) !== f.text).length;
     const label = $("#b-status");
     if (label) label.textContent = `${changed} changed · ${S.batch.files.length} files`;
@@ -1190,6 +1192,30 @@ function bindDetail() {
 }
 
 /* ---------- editor ---------- */
+// Size an editor to the text it holds. A unit file is short, and asking the
+// reader to drag a corner to reach line 30 of 34 is a needless step. The cap is
+// most of the viewport: past that the text scrolls inside the box rather than
+// pushing the toolbar off the screen, which a 3000-line file would otherwise do.
+function fitEditor(ta) {
+  if (!ta) return;
+  const wrap = ta.closest(".editor-wrap");
+  if (!wrap) return;
+  ta.style.height = "auto";
+  // The whole file, not a window onto it: the panel scrolls, and a box with its
+  // own scrollbar inside a scrolling panel is what asked for a drag every time.
+  const h = Math.max(ta.scrollHeight + 2, 120);
+  // The wrapper is a flex row, so size it with the textarea or the child
+  // stretches it past its own box.
+  wrap.style.height = h + "px";
+  ta.style.minHeight = "0";
+  ta.style.height = h + "px";
+  ta.style.overflowY = "auto";
+}
+
+function fitAllEditors() {
+  document.querySelectorAll(".editor-wrap textarea").forEach(fitEditor);
+}
+
 function initEditor() {
   const ta = $("#editor");
   if (!ta) return;
@@ -1199,7 +1225,8 @@ function initEditor() {
     $("#gutter").scrollTop = ta.scrollTop;
   };
   sync();
-  ta.addEventListener("input", () => { S.dirty = true; sync(); });
+  fitEditor(ta);
+  ta.addEventListener("input", () => { S.dirty = true; sync(); fitEditor(ta); });
   ta.addEventListener("scroll", () => { $("#gutter").scrollTop = ta.scrollTop; });
   ta.addEventListener("keydown", (e) => {
     if (e.key === "Tab") {
@@ -1343,7 +1370,7 @@ async function renderNew() {
         </select>
       </div>
       <div class="form-row"><label>Content</label>
-        <div class="editor-wrap" style="height:360px"><div class="gutter" id="gutter"></div>
+        <div class="editor-wrap"><div class="gutter" id="gutter"></div>
         <textarea id="editor" spellcheck="false" wrap="off"></textarea></div>
       </div>
       <div class="editor-bar"><button class="btn primary" id="n-create">Create unit</button>
@@ -1363,13 +1390,14 @@ async function renderNew() {
     newDirty = false;
     S.dirty = false;
     syncGutter();
+    fitEditor(ta);
   };
   const syncGutter = () => {
     const lines = ta.value.split("\n").length;
     $("#gutter").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
     $("#gutter").scrollTop = ta.scrollTop;
   };
-  ta.addEventListener("input", () => { newDirty = true; S.dirty = true; syncGutter(); });
+  ta.addEventListener("input", () => { newDirty = true; S.dirty = true; syncGutter(); fitEditor(ta); });
   ta.addEventListener("scroll", () => { $("#gutter").scrollTop = ta.scrollTop; });
   name.addEventListener("input", () => { if (!newDirty) fill(); });
   tpl.addEventListener("change", fill);
@@ -1520,6 +1548,7 @@ function podSyncGutter() {
   const lines = ta.value.split("\n").length;
   $("#pr-gutter").innerHTML = Array.from({ length: lines }, (_, i) => i + 1).join("<br>");
   $("#pr-gutter").scrollTop = ta.scrollTop;
+  fitEditor(ta);
 }
 
 function renderPodReview() {
@@ -1674,6 +1703,7 @@ function setListWidth(px, remember) {
     if (window.innerWidth > 980 && S.listWidth > window.innerWidth - 320) {
       setListWidth(window.innerWidth - 320, false);
     }
+    fitAllEditors();   // the cap follows the window height
   });
 })();
 
