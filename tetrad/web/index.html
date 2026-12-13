@@ -141,13 +141,30 @@
   .stat.clickable { cursor: pointer; }
   .stat.clickable:hover { border-color: var(--border-2); }
   .stat.upd.active { border-color: var(--amber-border); background: var(--amber-bg); }
+  .stat.ok.active { border-color: var(--green-border); background: var(--green-bg); }
+  .stat.bad.active { border-color: var(--red-border); background: var(--red-bg); }
 
   /* ---------- main ---------- */
   main {
-    flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr);
-    padding: 0 18px 16px; gap: 0;
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: var(--list-w, 380px) minmax(0, 1fr);
+    padding: 0 18px 16px; gap: 0; position: relative;
   }
   main.single { grid-template-columns: minmax(0, 1fr); }
+  .splitter {
+    position: absolute; top: 0; bottom: 16px; width: 9px;
+    left: calc(18px + var(--list-w, 380px) - 4px);
+    cursor: col-resize; z-index: 6; border-radius: 3px; touch-action: none;
+  }
+  .splitter::after {
+    content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 3px; height: 28px; border-radius: 2px; background: var(--border-3);
+  }
+  .splitter:hover::after, .splitter.dragging::after { background: var(--accent); }
+  .splitter:hover, .splitter.dragging {
+    background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent-border);
+  }
+  main.single .splitter { display: none; }
   main.single .list-panel { display: none; }
   .panel {
     background: var(--panel); border: 1px solid var(--border); min-height: 0;
@@ -183,6 +200,9 @@
     display: flex; gap: 9px; align-items: flex-start; padding: 8px 9px; border-radius: 8px;
     cursor: pointer; border: 1px solid transparent; position: relative;
   }
+  .row-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+  .row-foot .row-sub { flex: 1; min-width: 0; margin-top: 0; }
+  .row .upbadge { margin-top: 0; flex: none; max-width: 58%; }
   .row:hover { background: var(--hover); }
   .row.active { background: var(--active); border-color: var(--active-border); }
   .row.group-head { background: var(--raise); border-color: var(--border-5); }
@@ -227,7 +247,7 @@
   .upbadge.minor { border-color: var(--amber-border); background: var(--amber-bg); color: var(--amber); }
   .upbadge.major { border-color: var(--red-border); background: var(--red-bg); color: var(--red); }
   .upbadge.digest { border-color: var(--cyan-border); background: var(--cyan-bg); color: var(--cyan); }
-  .upbadge { max-width: 62%; overflow: hidden; text-overflow: ellipsis; }
+  .upbadge { overflow: hidden; text-overflow: ellipsis; }
   .btn.ghost.active { color: var(--accent-text); border-color: var(--accent-border); background: var(--accent-bg); }
   .members { border: 1px solid var(--border-soft); border-radius: 9px; overflow: hidden; }
   .mrow {
@@ -412,6 +432,7 @@
     <div class="list" id="list"></div>
   </aside>
   <section class="panel detail-panel" id="detail"></section>
+  <div class="splitter" id="splitter" title="Drag to resize the list · double-click to reset"></div>
 </main>
 <div class="toasts" id="toasts"></div>
 
@@ -421,6 +442,12 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const shortDigest = (d) => (d || "").split(":")[1]?.slice(0, 12) || "";
 
+const RUNNABLE = new Set(["container", "pod"]);
+
+// A unit that stopped because it broke is failed, not merely inactive.
+const FAILED_RESULTS = new Set(["exit-code", "signal", "core-dump", "timeout", "oom-kill", "watchdog"]);
+const isBroken = (st) => st.active !== "active" && FAILED_RESULTS.has(st.result || "");
+
 const S = {
   data: null,
   route: { view: "units", id: null },
@@ -428,6 +455,9 @@ const S = {
   tab: "overview",
   dirty: false,
   updatesOnly: false,
+  runFilter: "all",
+  failedOnly: false,
+  listWidth: 380,
   logs: null,
   checkTimer: null,
   batch: null,
@@ -517,15 +547,32 @@ function renderTop() {
 
 function renderSummary() {
   const s = S.data?.summary || { total: 0, running: 0, updates: 0, failed: 0 };
+  // The running tile cycles all -> running -> not running, and shows the count
+  // it is filtering to, so the number always answers "what am I looking at".
+  // Count like the filter does: only units that run. A .volume or .network unit
+  // is a storage definition, and one left inactive is not a service that is down.
+  const live = (S.data?.units || []).filter((u) => RUNNABLE.has(u.kind));
+  const up = live.filter((u) => (u.status || {}).active === "active").length;
+  const down = live.length - up;
+  const runNum = S.runFilter === "down" ? down : up;
+  const runLbl = S.runFilter === "down" ? "Not running · filtered"
+    : S.runFilter === "running" ? "Running · filtered" : "Running";
+  const runTitle = S.runFilter === "all" ? "Show only the running units"
+    : S.runFilter === "running" ? "Show only the units that are not running"
+    : "Show every unit again";
   $("#summary").innerHTML = `
     <div class="stat"><div class="bar"></div><div><div class="num">${s.total}</div><div class="lbl">Units</div></div></div>
-    <div class="stat ok"><div class="bar"></div><div><div class="num">${s.running}</div><div class="lbl">Running</div></div></div>
+    <div class="stat ${S.runFilter === "down" ? "bad" : "ok"} clickable${S.runFilter === "all" ? "" : " active"}" id="stat-run" title="${runTitle}"><div class="bar"></div><div><div class="num">${runNum}</div><div class="lbl">${runLbl}</div></div></div>
     <div class="stat upd clickable${S.updatesOnly ? " active" : ""}" id="stat-upd" title="${S.updatesOnly ? "Show every unit again" : "Show only units with an update"}"><div class="bar"></div><div><div class="num">${s.updates}</div><div class="lbl">Updates available</div></div></div>
-    <div class="stat bad"><div class="bar"></div><div><div class="num">${s.failed}</div><div class="lbl">Failed</div></div></div>`;
+    <div class="stat bad clickable${S.failedOnly ? " active" : ""}" id="stat-failed" title="${S.failedOnly ? "Show every unit again" : "Show only the units that failed"}"><div class="bar"></div><div><div class="num">${s.failed}</div><div class="lbl">Failed${S.failedOnly ? " · filtered" : ""}</div></div></div>`;
   // The number is the only thing pointing at an update on a narrow window, so
   // it doubles as the filter for it.
   const stat = $("#stat-upd");
   if (stat) stat.addEventListener("click", toggleUpdatesOnly);
+  const run = $("#stat-run");
+  if (run) run.addEventListener("click", toggleRunFilter);
+  const failed = $("#stat-failed");
+  if (failed) failed.addEventListener("click", toggleFailedOnly);
 }
 
 function timeAgo(date) {
@@ -604,19 +651,20 @@ function groupChip(block) {
 
 function unitRow(u, opts = {}) {
   const st = u.status || {};
-  const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed" : st.active === "activating" ? "activating" : "inactive";
+  const dotClass = st.active === "active" ? "active" : st.active === "failed" ? "failed"
+    : isBroken(st) ? "failed" : st.active === "activating" ? "activating" : "inactive";
   const chip = opts.chip ?? updateChip(u);
   const selected = S.route.view === "units" && S.route.id === u.id;
   const classes = ["row", opts.child && "child", opts.groupHead && "group-head", selected && "active"].filter(Boolean).join(" ");
-  const subtitle = opts.subtitle ?? u.subtitle ?? u.image ?? u.file;
+  const rawSub = opts.subtitle ?? u.subtitle ?? u.image ?? u.file ?? "";
+  const subtitle = rawSub === u.name ? "" : rawSub;
   return `
     <div class="${classes}" data-id="${esc(u.id)}">
       <span class="dot ${dotClass}"></span>
       <div class="row-main">
         <div class="row-name"><span class="nm">${esc(u.name)}</span><span class="badge ${esc(u.kind)}">${esc(u.kind)}</span></div>
-        <div class="row-sub">${esc(subtitle)}</div>
+        ${subtitle || chip ? `<div class="row-foot"><span class="row-sub" title="${esc(subtitle)}">${esc(subtitle)}</span>${chip}</div>` : ""}
       </div>
-      ${chip}
     </div>`;
 }
 
@@ -629,7 +677,18 @@ function renderList() {
   // update of its own, so the block logic below keeps it when a member matches.
   const only = S.updatesOnly;
   const hasUpdate = (u) => u.update?.state === "update-available";
-  const matches = (u) => (!only || hasUpdate(u)) &&
+  const isUp = (u) => (u.status || {}).active === "active";
+  const isFailed = (u) => {
+    const st = u.status || {};
+    return st.active === "failed" || isBroken(st);
+  };
+  // Only units that can run have a state to filter on. A volume or a network has
+  // none, so testing it would drop it into "not running" and drag its container
+  // along as the head of a block; it travels with its container instead.
+  const runOk = (u) => S.runFilter === "all"
+    || (RUNNABLE.has(u.kind) && (S.runFilter === "running" ? isUp(u) : !isUp(u)));
+  const matches = (u) => (!only || hasUpdate(u)) && runOk(u)
+    && (!S.failedOnly || isFailed(u)) &&
     (!q || [u.id, u.name, u.kind, u.image, u.subtitle, u.context_label].some((v) => low(v).includes(q)));
   const inScope = d.units.filter((u) => !ctxFilter || u.context === ctxFilter);
 
@@ -686,7 +745,8 @@ function renderList() {
 
     html += `<div class="group-label ctx">${esc(inCtx[0].context_label || ctx || "system")}</div>`;
     for (const block of blocks) {
-      const desc = block.head.subtitle && block.head.subtitle !== block.head.name ? block.head.subtitle : "";
+      const desc = block.head.kind === "pod" || block.head.subtitle === block.head.name
+        ? "" : (block.head.subtitle || "");
       const subtitle = [desc, groupSummary(block.total)].filter(Boolean).join(" · ");
       html += unitRow(block.head, { groupHead: true, subtitle, chip: groupChip(block) });
       for (const kid of block.kids) html += unitRow(kid, { child: true });
@@ -771,8 +831,11 @@ function tabsFor(d) {
 function detailHeader() {
   const d = S.detail;
   const st = d.status || {};
-  const cls = st.ActiveState === "active" ? "active" : st.ActiveState === "failed" ? "failed" : "inactive";
-  const label = st.ActiveState ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}` : "not loaded";
+  const broken = st.ActiveState !== "active" && FAILED_RESULTS.has(st.Result || "");
+  const cls = st.ActiveState === "active" ? "active" : st.ActiveState === "failed" || broken ? "failed" : "inactive";
+  const label = st.ActiveState
+    ? `${st.ActiveState}${st.SubState ? " · " + st.SubState : ""}${broken ? " · gave up" : ""}`
+    : "not loaded";
   const update = d.update?.state === "update-available";
   const tabs = tabsFor(d);
   // The button takes the recommended step; the picker is how a bigger one is
@@ -1400,12 +1463,78 @@ async function renderNew() {
 }
 
 /* ---------- filters ---------- */
+function toggleRunFilter() {
+  S.runFilter = S.runFilter === "all" ? "running"
+    : S.runFilter === "running" ? "down" : "all";
+  if (S.runFilter !== "all") S.failedOnly = false;
+  renderSummary();
+  renderList();
+}
+
+function toggleFailedOnly() {
+  S.failedOnly = !S.failedOnly;
+  // Every failed unit is also not running, so the pair would hide each other.
+  if (S.failedOnly) S.runFilter = "all";
+  renderSummary();
+  renderList();
+}
+
 function toggleUpdatesOnly() {
   S.updatesOnly = !S.updatesOnly;
   $("#upd-filter").classList.toggle("active", S.updatesOnly);
   renderSummary();
   renderList();
 }
+
+/* ---------- list width ---------- */
+// The list is a column of unit names, so its width is the user's call: drag the
+// divider, double-click to go back to the default, and it is remembered.
+const LIST_W_KEY = "tetrad.listWidth";
+const LIST_MIN = 260;
+const LIST_MAX = 640;
+
+function setListWidth(px, remember) {
+  const width = Math.max(LIST_MIN, Math.min(LIST_MAX, Math.round(px)));
+  $("#main").style.setProperty("--list-w", `${width}px`);
+  S.listWidth = width;
+  if (remember) {
+    try { localStorage.setItem(LIST_W_KEY, String(width)); } catch (e) { /* private window */ }
+  }
+}
+
+(() => {
+  const splitter = $("#splitter");
+  let dragging = false;
+  splitter.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    dragging = true;
+    splitter.classList.add("dragging");
+    splitter.setPointerCapture(ev.pointerId);
+  });
+  splitter.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    const box = $("#main").getBoundingClientRect();
+    setListWidth(ev.clientX - box.left - 18, false);
+  });
+  const stop = () => {
+    if (!dragging) return;
+    dragging = false;
+    splitter.classList.remove("dragging");
+    setListWidth(S.listWidth, true);
+  };
+  splitter.addEventListener("pointerup", stop);
+  splitter.addEventListener("pointercancel", stop);
+  splitter.addEventListener("dblclick", () => setListWidth(380, true));
+  try {
+    const saved = Number(localStorage.getItem(LIST_W_KEY));
+    if (saved) setListWidth(saved, false);
+  } catch (e) { /* private window */ }
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 980 && S.listWidth > window.innerWidth - 320) {
+      setListWidth(window.innerWidth - 320, false);
+    }
+  });
+})();
 
 /* ---------- theme ---------- */
 // The head script already picked dark or light before the first paint; this

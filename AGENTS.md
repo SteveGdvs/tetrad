@@ -71,6 +71,10 @@ sudo env TETRAD_SCOPE=system TETRAD_LISTEN=127.0.0.1:8765 python3 -m tetrad
   current suffix (`-alpine` never mixes with `-omnibus`); shorter tags are
   aliases; prereleases are reported, never offered; digest movement is the
   "republished" fallback.
+- **The list column is `--list-w`.** The filter tiles are the filters (updates,
+  running, failed); a state filter must count only what it can show, or the
+  number and the rows disagree, and the two state filters clear each other. Width and theme are user choices and live in
+  `localStorage`.
 - **Colours are tokens.** Every colour in the stylesheet is a `--token` declared
   twice, once in `:root` (dark) and once in `html[data-theme="light"]`. A new
   colour is a new pair of values, never a literal in a rule; a literal in a rule

@@ -339,8 +339,22 @@ A container whose `Pod=` names a pod that is not in the same set of files is
 still listed on its own, so nothing disappears from the list while its update
 counts in the summary. The **Updates** button beside the filter box, and the
 updates number in the summary bar, narrow the list to the units that need a
-pull. A pod's own page lists its containers with the same chips, so a pod row is
-never the end of the trail.
+pull. The **Running** number does the same for state: it cycles every unit, the
+ones that are up and the ones that are not, and it counts what the list is
+showing, so the number and the rows always agree. What counts is a container or
+a pod; a volume or a network is a storage definition, and one left inactive is
+not a service that is down. The **Failed** number narrows the list to the units
+that failed, the ones that gave up after a bad exit included, and the two state
+filters step aside for each other: a failed unit is never running, so leaving
+both on would empty the list. A unit that exits non-zero and gives up after its
+restarts is counted as failed rather than merely inactive, because systemd
+leaves it `inactive` once it has hit the restart limit, and a crash should not
+read as a tidy stop.
+
+A pod's own page lists its containers with the same chips, so a pod row is never
+the end of the trail. The list is a column of names, so the divider beside it
+can be dragged to fit the longest one, and double-clicking the divider puts it
+back; the width is remembered.
 
 The interface is dark by default and has a light theme for a bright room; the
 button in the top bar switches and remembers the choice, and a first visit
